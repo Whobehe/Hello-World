@@ -1,0 +1,21 @@
+{
+  "name": "hull-breach",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Top-down sci-fi ship crawler for mobile, built with Phaser.",
+  "scripts": {
+    "dev": "vite --host",
+    "build": "tsc --noEmit && vite build",
+    "preview": "vite preview --host",
+    "check-levels": "node scripts/check-levels.mjs"
+  },
+  "dependencies": {
+    "phaser": "3.90.0"
+  },
+  "devDependencies": {
+    "typescript": "^7.0.2",
+    "vite": "^8.4.2",
+    "vite-plugin-singlefile": "^2.3.4"
+  }
+}

@@ -1,0 +1,25 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="theme-color" content="#05070b">
+<title>Hull Breach</title>
+<meta name="claude:search" content="Hull Breach is a top-down sci-fi action game where you fight through the decks of a starship overrun by aliens. Move and shoot with two on-screen thumb sticks, collect keycards to open blast doors, grab oxygen tanks, destroy hive pods and reach the lift. It looks like a dark metal ship interior with glowing green aliens, in the style of classic arcade dungeon crawlers and twin-stick shooters.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Orbitron:wght@400;700;900&display=swap" rel="stylesheet">
+<style>
+  html, body { margin: 0; height: 100%; background: #05070b; overflow: hidden; touch-action: none; overscroll-behavior: none; -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
+  #game { position: fixed; inset: 0; padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left); box-sizing: border-box; }
+  #game canvas { display: block; }
+  #loading { position: fixed; inset: 0; display: grid; place-items: center; color: #24f0c8; font: 700 16px Orbitron, system-ui, sans-serif; letter-spacing: .05em; }
+</style>
+</head>
+<body>
+<div id="loading">Loading Hull Breach…</div>
+<div id="game"></div>
+<script type="module" src="/src/main.ts"></script>
+</body>
+</html>

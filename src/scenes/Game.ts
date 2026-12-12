@@ -1,0 +1,644 @@
+import Phaser from 'phaser';
+import { LEVELS } from '../levels';
+import { TILE } from '../textures';
+import { sfx } from '../sfx';
+import { controls, run, saveBest, MAX_O2 } from '../state';
+
+type Kind = 'drone' | 'spitter';
+type Body = Phaser.Physics.Arcade.Body;
+
+interface Alien extends Phaser.Physics.Arcade.Sprite {
+  kind: Kind;
+  hp: number;
+  speed: number;
+  nextHit: number;
+  nextShot: number;
+  nextLos: number;
+  los: boolean;
+}
+
+interface Pod extends Phaser.Physics.Arcade.Sprite {
+  kind: Kind;
+  hp: number;
+  maxHp: number;
+  nextSpawn: number;
+}
+
+const PLAYER_SPEED = 165;
+const FIRE_DELAY = 140;
+const BOLT_SPEED = 560;
+const AUTO_RANGE = 270;
+
+const ALIEN = {
+  drone: { hp: 2, speed: 100, touch: 7, score: 10 },
+  spitter: { hp: 4, speed: 72, touch: 10, score: 25 },
+};
+
+export class GameScene extends Phaser.Scene {
+  private player!: Phaser.Physics.Arcade.Sprite;
+  private layer!: Phaser.Tilemaps.TilemapLayer;
+  private doors!: Phaser.Physics.Arcade.StaticGroup;
+  private pods!: Phaser.Physics.Arcade.StaticGroup;
+  private aliens!: Phaser.Physics.Arcade.Group;
+  private bolts!: Phaser.Physics.Arcade.Group;
+  private acids!: Phaser.Physics.Arcade.Group;
+  private pickups!: Phaser.Physics.Arcade.StaticGroup;
+  private goo!: Phaser.GameObjects.Particles.ParticleEmitter;
+  private sparks!: Phaser.GameObjects.Particles.ParticleEmitter;
+  private lift!: Phaser.GameObjects.Image;
+
+  private cols = 0;
+  private rows = 0;
+  private wall: boolean[] = [];
+  private doorAt = new Map<number, Phaser.Physics.Arcade.Sprite>();
+  private flow = new Int16Array(0);
+  private playerTile = -1;
+  private difficulty = 1;
+  private nextShot = 0;
+  private nextDenied = 0;
+  private nextAlarm = 0;
+  private done = false;
+
+  constructor() {
+    super('game');
+  }
+
+  create() {
+    const lvl = LEVELS[run.level % LEVELS.length];
+    const loop = Math.floor(run.level / LEVELS.length);
+    this.difficulty = 1 + loop * 0.4;
+    this.done = false;
+    this.physics.resume();
+    this.doorAt.clear();
+    this.playerTile = -1;
+    run.deck = `Deck ${run.level + 1}: ${lvl.name}`;
+
+    this.rows = lvl.rows.length;
+    this.cols = lvl.rows[0].length;
+    this.wall = [];
+    const data: number[][] = lvl.rows.map((row, y) =>
+      [...row].map((c, x) => {
+        const isWall = c === '#';
+        this.wall[y * this.cols + x] = isWall;
+        if (isWall) return Math.random() < 0.12 ? 3 : 2;
+        return Math.random() < 0.07 ? 1 : 0;
+      }),
+    );
+
+    const map = this.make.tilemap({ data, tileWidth: TILE, tileHeight: TILE });
+    const tiles = map.addTilesetImage('tiles')!;
+    this.layer = map.createLayer(0, tiles, 0, 0)!;
+    this.layer.setCollision([2, 3]);
+    const W = this.cols * TILE;
+    const H = this.rows * TILE;
+    this.physics.world.setBounds(0, 0, W, H);
+
+    this.doors = this.physics.add.staticGroup();
+    this.pods = this.physics.add.staticGroup();
+    this.pickups = this.physics.add.staticGroup();
+    this.aliens = this.physics.add.group();
+    this.bolts = this.physics.add.group();
+    this.acids = this.physics.add.group();
+
+    let start = { x: TILE * 1.5, y: TILE * 1.5 };
+    lvl.rows.forEach((row, y) =>
+      [...row].forEach((c, x) => {
+        const cx = x * TILE + TILE / 2;
+        const cy = y * TILE + TILE / 2;
+        switch (c) {
+          case 'P':
+            start = { x: cx, y: cy };
+            break;
+          case 'D': {
+            const d = this.doors.create(cx, cy, 'door') as Phaser.Physics.Arcade.Sprite;
+            this.doorAt.set(y * this.cols + x, d);
+            break;
+          }
+          case 'N':
+          case 'S': {
+            const p = this.pods.create(cx, cy, 'pod') as Pod;
+            p.kind = c === 'N' ? 'drone' : 'spitter';
+            p.maxHp = p.hp = Math.round((c === 'N' ? 8 : 12) * this.difficulty);
+            p.nextSpawn = this.time.now + 1500 + Math.random() * 2000;
+            if (p.kind === 'spitter') p.setTint(0xc9a0ff);
+            (p.body as Phaser.Physics.Arcade.StaticBody).setCircle(15, 3, 3);
+            this.tweens.add({ targets: p, scale: 1.08, duration: 600 + Math.random() * 300, yoyo: true, repeat: -1, ease: 'Sine.inOut' });
+            break;
+          }
+          case 'A':
+            this.spawnAlien('drone', cx, cy);
+            break;
+          case 'K':
+          case 'M':
+          case 'E':
+          case '$': {
+            const key = { K: 'keycard', M: 'o2', E: 'emp', $: 'chip' }[c];
+            const item = this.pickups.create(cx, cy, key) as Phaser.Physics.Arcade.Sprite;
+            item.setData('type', c);
+            this.tweens.add({ targets: item, scale: 1.15, duration: 700, yoyo: true, repeat: -1, ease: 'Sine.inOut' });
+            break;
+          }
+          case 'X':
+            this.lift = this.add.image(cx, cy, 'lift').setScale(0.75);
+            this.tweens.add({ targets: this.lift, angle: 360, duration: 6000, repeat: -1 });
+            break;
+        }
+      }),
+    );
+
+    this.player = this.physics.add.sprite(start.x, start.y, 'player').setDepth(5);
+    const pb = this.player.body as Body;
+    pb.setCircle(10, 6, 6);
+    pb.pushable = false;
+    this.player.setCollideWorldBounds(true);
+
+    // Collisions
+    this.physics.add.collider(this.player, this.layer);
+    this.physics.add.collider(this.player, this.doors, (_p, d) => this.tryOpen(d as Phaser.Physics.Arcade.Sprite));
+    this.physics.add.collider(this.player, this.pods);
+    this.physics.add.collider(this.aliens, this.layer);
+    this.physics.add.collider(this.aliens, this.doors);
+    this.physics.add.collider(this.aliens, this.pods);
+    this.physics.add.collider(this.aliens, this.aliens);
+    this.physics.add.collider(this.player, this.aliens, (_p, a) => this.alienTouch(a as Alien));
+    this.physics.add.collider(this.bolts, this.layer, (b) => this.boltSpark(b as Phaser.Physics.Arcade.Image));
+    this.physics.add.collider(this.bolts, this.doors, (b) => this.boltSpark(b as Phaser.Physics.Arcade.Image));
+    this.physics.add.overlap(this.bolts, this.aliens, (b, a) => this.hitAlien(b as Phaser.Physics.Arcade.Image, a as Alien));
+    this.physics.add.overlap(this.bolts, this.pods, (b, p) => this.hitPod(b as Phaser.Physics.Arcade.Image, p as Pod));
+    this.physics.add.collider(this.acids, this.layer, (a) => (a as Phaser.GameObjects.GameObject).destroy());
+    this.physics.add.collider(this.acids, this.doors, (a) => (a as Phaser.GameObjects.GameObject).destroy());
+    this.physics.add.overlap(this.player, this.acids, (_p, a) => {
+      (a as Phaser.GameObjects.GameObject).destroy();
+      this.hurt(14);
+    });
+    this.physics.add.overlap(this.player, this.pickups, (_p, i) => this.collect(i as Phaser.Physics.Arcade.Sprite));
+
+    // Effects
+    this.goo = this.add.particles(0, 0, 'px', {
+      speed: { min: 40, max: 190 },
+      lifespan: { min: 250, max: 550 },
+      scale: { start: 1.5, end: 0 },
+      tint: [0x8fe85a, 0x5fbf3a, 0xc6ff4a],
+      emitting: false,
+    }).setDepth(6);
+    this.sparks = this.add.particles(0, 0, 'px', {
+      speed: { min: 30, max: 120 },
+      lifespan: 180,
+      scale: { start: 0.8, end: 0 },
+      tint: [0xbff4ff, 0x2bb8ff],
+      emitting: false,
+    }).setDepth(6);
+
+    const cam = this.cameras.main;
+    cam.setBackgroundColor('#07090d');
+    cam.setBounds(0, 0, W, H);
+    cam.startFollow(this.player, true, 0.15, 0.15);
+    cam.setRoundPixels(true);
+    this.fitZoom();
+    this.scale.on('resize', this.fitZoom, this);
+    this.events.once('shutdown', () => this.scale.off('resize', this.fitZoom, this));
+    cam.fadeIn(400);
+
+    this.computeFlow(true);
+    this.game.events.emit('toast', run.deck);
+    (window as any).__hb = this; // handy for automated play-testing
+  }
+
+  private fitZoom() {
+    const { width, height } = this.scale;
+    // Show roughly 9.5 tiles across the shorter side of the screen.
+    this.cameras.main.setZoom(Phaser.Math.Clamp(Math.min(width, height) / (TILE * 9.5), 0.8, 3));
+  }
+
+  update(time: number, delta: number) {
+    if (this.done) return;
+    const dt = delta / 1000;
+
+    // Oxygen slowly runs out: keep moving.
+    run.o2 -= dt * 1.2 * this.difficulty;
+    if (run.o2 < 150 && time > this.nextAlarm) {
+      sfx.alarm();
+      this.nextAlarm = time + 1000;
+    }
+    if (run.o2 <= 0) return this.die();
+
+    // Movement
+    const mv = new Phaser.Math.Vector2(controls.moveX, controls.moveY);
+    if (mv.lengthSq() > 1) mv.normalize();
+    this.player.setVelocity(mv.x * PLAYER_SPEED, mv.y * PLAYER_SPEED);
+
+    // Aiming: stick/arrows, then mouse, then auto-aim at the nearest visible target.
+    let aim: Phaser.Math.Vector2 | null = null;
+    if (controls.aiming) {
+      aim = new Phaser.Math.Vector2(controls.aimX, controls.aimY);
+    } else if (controls.mouseDown) {
+      const wp = this.cameras.main.getWorldPoint(controls.mouseX, controls.mouseY);
+      aim = new Phaser.Math.Vector2(wp.x - this.player.x, wp.y - this.player.y);
+    } else if (run.autoFire) {
+      const t = this.nearestTarget();
+      if (t) aim = new Phaser.Math.Vector2(t.x - this.player.x, t.y - this.player.y);
+    }
+    if (aim && aim.lengthSq() > 0.0001) {
+      aim.normalize();
+      this.player.rotation = aim.angle();
+      if (time > this.nextShot) {
+        this.nextShot = time + FIRE_DELAY;
+        this.fire(aim);
+      }
+    } else if (mv.lengthSq() > 0.01) {
+      this.player.rotation = mv.angle();
+    }
+
+    if (controls.emp) {
+      controls.emp = false;
+      this.useEmp();
+    }
+
+    // Bolts expire after a short flight.
+    for (const b of this.bolts.getChildren() as Phaser.Physics.Arcade.Image[]) {
+      if (time > b.getData('die')) b.destroy();
+    }
+
+    const pt = this.tileIndex(this.player.x, this.player.y);
+    if (pt !== this.playerTile) {
+      this.playerTile = pt;
+      this.computeFlow();
+    }
+
+    this.updateAliens(time);
+    this.updatePods(time);
+
+    if (this.lift && Phaser.Math.Distance.Between(this.player.x, this.player.y, this.lift.x, this.lift.y) < 18) {
+      this.nextDeck();
+    }
+  }
+
+  // ---------- Player actions ----------
+
+  private fire(dir: Phaser.Math.Vector2) {
+    const b = this.bolts.create(this.player.x + dir.x * 16, this.player.y + dir.y * 16, 'bolt') as Phaser.Physics.Arcade.Image;
+    b.setRotation(dir.angle()).setDepth(4);
+    (b.body as Body).setSize(8, 8).setVelocity(dir.x * BOLT_SPEED, dir.y * BOLT_SPEED);
+    b.setData('die', this.time.now + 700);
+    sfx.shoot();
+  }
+
+  private boltSpark(b: Phaser.Physics.Arcade.Image) {
+    this.sparks.explode(5, b.x, b.y);
+    b.destroy();
+  }
+
+  private nearestTarget() {
+    let best: Phaser.GameObjects.Sprite | null = null;
+    let bestD = AUTO_RANGE;
+    const check = (o: Phaser.GameObjects.Sprite) => {
+      const d = Phaser.Math.Distance.Between(this.player.x, this.player.y, o.x, o.y);
+      if (d < bestD && this.hasLos(this.player.x, this.player.y, o.x, o.y)) {
+        best = o;
+        bestD = d;
+      }
+    };
+    (this.aliens.getChildren() as Alien[]).forEach(check);
+    // Hive pods only get auto-targeted when no alien is in range.
+    if (!best) (this.pods.getChildren() as Pod[]).forEach(check);
+    return best as Phaser.GameObjects.Sprite | null;
+  }
+
+  private tryOpen(door: Phaser.Physics.Arcade.Sprite) {
+    if (run.keys <= 0) {
+      if (this.time.now > this.nextDenied) {
+        this.nextDenied = this.time.now + 1500;
+        sfx.denied();
+        this.game.events.emit('toast', 'Blast door locked: find a keycard');
+      }
+      return;
+    }
+    run.keys--;
+    sfx.door();
+    // Open every door tile joined to this one.
+    const startIdx = [...this.doorAt].find(([, d]) => d === door)![0];
+    const queue = [startIdx];
+    const seen = new Set(queue);
+    while (queue.length) {
+      const i = queue.shift()!;
+      const d = this.doorAt.get(i)!;
+      this.doorAt.delete(i);
+      (d.body as Phaser.Physics.Arcade.StaticBody).enable = false;
+      this.tweens.add({ targets: d, scaleY: 0, alpha: 0, duration: 350, onComplete: () => d.destroy() });
+      const x = i % this.cols;
+      for (const n of [i - this.cols, i + this.cols, x > 0 ? i - 1 : -1, x < this.cols - 1 ? i + 1 : -1]) {
+        if (n >= 0 && this.doorAt.has(n) && !seen.has(n)) {
+          seen.add(n);
+          queue.push(n);
+        }
+      }
+    }
+    this.computeFlow(true);
+  }
+
+  private collect(item: Phaser.Physics.Arcade.Sprite) {
+    const type = item.getData('type') as string;
+    let label = '';
+    if (type === 'K') {
+      run.keys++;
+      label = 'Keycard';
+      sfx.key();
+    } else if (type === 'M') {
+      run.o2 = Math.min(MAX_O2, run.o2 + 150);
+      label = '+150 O2';
+      sfx.pickup();
+    } else if (type === 'E') {
+      run.emps++;
+      label = 'EMP charge';
+      sfx.pickup();
+    } else {
+      run.score += 100;
+      label = '+100';
+      sfx.pickup();
+    }
+    this.floatText(item.x, item.y, label, '#ffe28a');
+    item.destroy();
+  }
+
+  private useEmp() {
+    if (run.emps <= 0) {
+      sfx.denied();
+      return;
+    }
+    run.emps--;
+    sfx.emp();
+    const cam = this.cameras.main;
+    cam.flash(250, 120, 170, 255);
+    cam.shake(250, 0.01);
+    const ring = this.add.image(this.player.x, this.player.y, 'ring').setTint(0x7fa8ff).setDepth(7).setScale(0.2);
+    this.tweens.add({ targets: ring, scale: 9, alpha: 0, duration: 550, onComplete: () => ring.destroy() });
+    const view = new Phaser.Geom.Rectangle(cam.worldView.x - 40, cam.worldView.y - 40, cam.worldView.width + 80, cam.worldView.height + 80);
+    for (const a of [...this.aliens.getChildren()] as Alien[]) if (view.contains(a.x, a.y)) this.killAlien(a);
+    for (const p of [...this.pods.getChildren()] as Pod[]) if (view.contains(p.x, p.y)) this.damagePod(p, 6);
+  }
+
+  private hurt(amount: number) {
+    if (this.done) return;
+    run.o2 -= amount;
+    sfx.hurt();
+    this.player.setTint(0xff5050);
+    this.time.delayedCall(120, () => this.player.clearTint());
+    this.cameras.main.shake(80, 0.004);
+    if (run.o2 <= 0) this.die();
+  }
+
+  private die() {
+    if (this.done) return;
+    this.done = true;
+    run.o2 = 0;
+    run.over = true;
+    saveBest();
+    sfx.die();
+    this.player.setVelocity(0, 0).setTint(0xff3030);
+    this.physics.pause();
+    this.tweens.add({ targets: this.player, angle: this.player.angle + 540, scale: 0.2, alpha: 0.3, duration: 1200 });
+    this.time.delayedCall(1300, () => this.game.events.emit('gameover'));
+  }
+
+  private nextDeck() {
+    this.done = true;
+    run.score += 500;
+    sfx.lift();
+    this.physics.pause();
+    this.floatText(this.player.x, this.player.y - 10, 'Deck clear +500', '#24f0c8');
+    this.tweens.add({ targets: this.player, scale: 0.3, alpha: 0, angle: 360, duration: 700 });
+    this.cameras.main.fadeOut(900, 0, 0, 0);
+    this.cameras.main.once('camerafadeoutcomplete', () => {
+      run.level++;
+      saveBest();
+      this.scene.restart();
+    });
+  }
+
+  // ---------- Aliens ----------
+
+  private spawnAlien(kind: Kind, x: number, y: number) {
+    const a = this.aliens.create(x, y, kind) as Alien;
+    const spec = ALIEN[kind];
+    a.kind = kind;
+    a.hp = spec.hp;
+    a.speed = spec.speed * (0.9 + Math.random() * 0.2) * (1 + (this.difficulty - 1) * 0.3);
+    a.nextHit = 0;
+    a.nextShot = this.time.now + 1000 + Math.random() * 1500;
+    a.nextLos = 0;
+    a.los = false;
+    a.setDepth(3);
+    const body = a.body as Body;
+    if (kind === 'drone') body.setCircle(10, 4, 4);
+    else body.setCircle(12, 4, 4);
+    a.setScale(0.2);
+    this.tweens.add({ targets: a, scale: 1, duration: 250 });
+    return a;
+  }
+
+  private updateAliens(time: number) {
+    const px = this.player.x;
+    const py = this.player.y;
+    for (const a of this.aliens.getChildren() as Alien[]) {
+      const dist = Phaser.Math.Distance.Between(a.x, a.y, px, py);
+      const ti = this.tileIndex(a.x, a.y);
+      const steps = this.flow[ti];
+      if (steps < 0 || steps > 24) {
+        a.setVelocity(0, 0);
+        continue;
+      }
+      if (time > a.nextLos) {
+        a.nextLos = time + 250 + Math.random() * 100;
+        a.los = dist < 420 && this.hasLos(a.x, a.y, px, py);
+      }
+
+      let tx = px;
+      let ty = py;
+      if (!(a.los && dist < TILE * 3)) {
+        const next = this.nextStep(ti);
+        if (next >= 0) {
+          tx = (next % this.cols) * TILE + TILE / 2;
+          ty = Math.floor(next / this.cols) * TILE + TILE / 2;
+        }
+      }
+
+      if (a.kind === 'spitter' && a.los && dist < 230) {
+        a.setVelocity(0, 0);
+        a.rotation = Phaser.Math.Angle.Between(a.x, a.y, px, py);
+        if (time > a.nextShot) {
+          a.nextShot = time + (1700 + Math.random() * 800) / this.difficulty;
+          this.spit(a);
+        }
+        continue;
+      }
+      const ang = Phaser.Math.Angle.Between(a.x, a.y, tx, ty);
+      a.setVelocity(Math.cos(ang) * a.speed, Math.sin(ang) * a.speed);
+      a.rotation = ang;
+    }
+  }
+
+  private spit(a: Alien) {
+    const ang = Phaser.Math.Angle.Between(a.x, a.y, this.player.x, this.player.y);
+    const s = this.acids.create(a.x + Math.cos(ang) * 14, a.y + Math.sin(ang) * 14, 'acid') as Phaser.Physics.Arcade.Image;
+    (s.body as Body).setCircle(4, 2, 2).setVelocity(Math.cos(ang) * 230, Math.sin(ang) * 230);
+    s.setDepth(4);
+    this.time.delayedCall(2500, () => s.active && s.destroy());
+    sfx.spit();
+  }
+
+  private alienTouch(a: Alien) {
+    const now = this.time.now;
+    if (now < a.nextHit) return;
+    a.nextHit = now + 600;
+    this.hurt(ALIEN[a.kind].touch);
+  }
+
+  private hitAlien(b: Phaser.Physics.Arcade.Image, a: Alien) {
+    if (!b.active || !a.active) return;
+    b.destroy();
+    a.hp--;
+    sfx.hit();
+    if (a.hp <= 0) return this.killAlien(a);
+    a.setTintFill(0xffffff);
+    this.time.delayedCall(60, () => a.active && a.clearTint());
+  }
+
+  private killAlien(a: Alien) {
+    if (!a.active) return;
+    run.score += ALIEN[a.kind].score;
+    this.goo.explode(a.kind === 'drone' ? 12 : 20, a.x, a.y);
+    sfx.splat();
+    a.destroy();
+  }
+
+  // ---------- Hive pods ----------
+
+  private updatePods(time: number) {
+    const cap = Math.round(36 + 8 * (this.difficulty - 1) * 2.5);
+    const count = this.aliens.countActive();
+    for (const p of this.pods.getChildren() as Pod[]) {
+      if (time < p.nextSpawn) continue;
+      const near = Phaser.Math.Distance.Between(p.x, p.y, this.player.x, this.player.y) < 520;
+      const base = p.kind === 'drone' ? 2600 : 4500;
+      p.nextSpawn = time + (base / this.difficulty) * (0.8 + Math.random() * 0.4);
+      if (!near || count >= cap) continue;
+      const tx = Math.floor(p.x / TILE);
+      const ty = Math.floor(p.y / TILE);
+      const spots: number[][] = [];
+      for (let dy = -1; dy <= 1; dy++)
+        for (let dx = -1; dx <= 1; dx++) {
+          const i = (ty + dy) * this.cols + tx + dx;
+          if ((dx || dy) && !this.wall[i] && !this.doorAt.has(i)) spots.push([tx + dx, ty + dy]);
+        }
+      if (!spots.length) continue;
+      const [sx, sy] = Phaser.Utils.Array.GetRandom(spots);
+      this.spawnAlien(p.kind, sx * TILE + TILE / 2, sy * TILE + TILE / 2);
+    }
+  }
+
+  private hitPod(b: Phaser.Physics.Arcade.Image, p: Pod) {
+    if (!b.active || !p.active) return;
+    this.sparks.explode(4, b.x, b.y);
+    b.destroy();
+    this.damagePod(p, 1);
+  }
+
+  private damagePod(p: Pod, amount: number) {
+    p.hp -= amount;
+    sfx.hit();
+    if (p.hp <= 0) {
+      run.score += 100;
+      sfx.podDie();
+      this.goo.explode(40, p.x, p.y);
+      this.cameras.main.shake(150, 0.006);
+      this.floatText(p.x, p.y, '+100', '#c6ff4a');
+      p.destroy();
+      return;
+    }
+    p.setTintFill(0xffffff);
+    this.time.delayedCall(60, () => {
+      if (!p.active) return;
+      p.clearTint();
+      // Pods darken as they take damage.
+      const shade = Math.round(120 + 135 * (p.hp / p.maxHp));
+      const base = p.kind === 'spitter' ? 0xc9a0ff : 0xffffff;
+      const c = Phaser.Display.Color.IntegerToColor(base);
+      p.setTint(Phaser.Display.Color.GetColor((c.red * shade) / 255, (c.green * shade) / 255, (c.blue * shade) / 255));
+    });
+  }
+
+  // ---------- Grid helpers ----------
+
+  private tileIndex(x: number, y: number) {
+    const tx = Phaser.Math.Clamp(Math.floor(x / TILE), 0, this.cols - 1);
+    const ty = Phaser.Math.Clamp(Math.floor(y / TILE), 0, this.rows - 1);
+    return ty * this.cols + tx;
+  }
+
+  private open(i: number) {
+    return !this.wall[i] && !this.doorAt.has(i);
+  }
+
+  /** Breadth-first distance from the player to every tile, so aliens can path around walls. */
+  private computeFlow(force = false) {
+    const n = this.cols * this.rows;
+    if (force || this.flow.length !== n) this.flow = new Int16Array(n);
+    this.flow.fill(-1);
+    const start = this.tileIndex(this.player.x, this.player.y);
+    this.flow[start] = 0;
+    const queue = [start];
+    for (let qi = 0; qi < queue.length; qi++) {
+      const i = queue[qi];
+      const d = this.flow[i];
+      if (d >= 30) continue;
+      const x = i % this.cols;
+      for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+        const nx = x + dx;
+        if (nx < 0 || nx >= this.cols) continue;
+        const ni = i + dx + dy * this.cols;
+        if (ni < 0 || ni >= n || this.flow[ni] >= 0 || !this.open(ni)) continue;
+        this.flow[ni] = d + 1;
+        queue.push(ni);
+      }
+    }
+  }
+
+  /** The neighbouring tile that is one step closer to the player (diagonals allowed when not cutting a corner). */
+  private nextStep(i: number) {
+    const x = i % this.cols;
+    let best = -1;
+    let bestD = this.flow[i];
+    for (let dy = -1; dy <= 1; dy++)
+      for (let dx = -1; dx <= 1; dx++) {
+        if (!dx && !dy) continue;
+        const nx = x + dx;
+        if (nx < 0 || nx >= this.cols) continue;
+        const ni = i + dx + dy * this.cols;
+        const d = this.flow[ni];
+        if (d < 0 || d >= bestD) continue;
+        if (dx && dy && (!this.open(i + dx) || !this.open(i + dy * this.cols))) continue;
+        // Prefer diagonals on ties by requiring strictly better distance.
+        best = ni;
+        bestD = d;
+      }
+    return best;
+  }
+
+  private hasLos(x1: number, y1: number, x2: number, y2: number) {
+    const dist = Phaser.Math.Distance.Between(x1, y1, x2, y2);
+    const steps = Math.ceil(dist / 10);
+    for (let s = 1; s < steps; s++) {
+      const t = s / steps;
+      if (!this.open(this.tileIndex(x1 + (x2 - x1) * t, y1 + (y2 - y1) * t))) return false;
+    }
+    return true;
+  }
+
+  private floatText(x: number, y: number, text: string, color: string) {
+    const t = this.add
+      .text(x, y, text, { fontFamily: 'Orbitron, sans-serif', fontSize: '12px', color, stroke: '#000', strokeThickness: 3 })
+      .setOrigin(0.5)
+      .setDepth(9);
+    this.tweens.add({ targets: t, y: y - 26, alpha: 0, duration: 900, onComplete: () => t.destroy() });
+  }
+}
