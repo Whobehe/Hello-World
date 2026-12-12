@@ -132,10 +132,7 @@ export class GameScene extends Phaser.Scene {
           case 'M':
           case 'E':
           case '$': {
-            const key = { K: 'keycard', M: 'o2', E: 'emp', $: 'chip' }[c];
-            const item = this.pickups.create(cx, cy, key) as Phaser.Physics.Arcade.Sprite;
-            item.setData('type', c);
-            this.tweens.add({ targets: item, scale: 1.15, duration: 700, yoyo: true, repeat: -1, ease: 'Sine.inOut' });
+            this.addPickup(c, cx, cy);
             break;
           }
           case 'X':
@@ -334,6 +331,50 @@ export class GameScene extends Phaser.Scene {
       }
     }
     this.computeFlow(true);
+    this.time.delayedCall(400, () => this.preventSoftLock());
+  }
+
+  private addPickup(type: string, x: number, y: number) {
+    const key = { K: 'keycard', M: 'o2', E: 'emp', $: 'chip' }[type]!;
+    const item = this.pickups.create(x, y, key) as Phaser.Physics.Arcade.Sprite;
+    item.setData('type', type);
+    this.tweens.add({ targets: item, scale: 1.15, duration: 700, yoyo: true, repeat: -1, ease: 'Sine.inOut' });
+    return item;
+  }
+
+  /**
+   * Safety net: if the player can't reach the lift, holds no keycard and can't
+   * reach one, give them a keycard close by so a deck can never become unwinnable.
+   */
+  private preventSoftLock() {
+    if (this.done || run.keys > 0) return;
+    const start = this.tileIndex(this.player.x, this.player.y);
+    const liftTile = this.lift ? this.tileIndex(this.lift.x, this.lift.y) : -1;
+    const keyTiles = new Set(
+      (this.pickups.getChildren() as Phaser.Physics.Arcade.Sprite[])
+        .filter((p) => p.getData('type') === 'K')
+        .map((p) => this.tileIndex(p.x, p.y)),
+    );
+    const seen = new Set([start]);
+    const queue = [start];
+    const near: number[] = [];
+    for (let qi = 0; qi < queue.length; qi++) {
+      const i = queue[qi];
+      if (i === liftTile || keyTiles.has(i)) return;
+      const d = Math.abs((i % this.cols) - (start % this.cols)) + Math.abs(Math.floor(i / this.cols) - Math.floor(start / this.cols));
+      if (d >= 2 && d <= 4) near.push(i);
+      const x = i % this.cols;
+      for (const n of [i - this.cols, i + this.cols, x > 0 ? i - 1 : -1, x < this.cols - 1 ? i + 1 : -1]) {
+        if (n >= 0 && n < this.wall.length && !seen.has(n) && this.open(n)) {
+          seen.add(n);
+          queue.push(n);
+        }
+      }
+    }
+    const spot = near.length ? Phaser.Utils.Array.GetRandom(near) : start;
+    const item = this.addPickup('K', (spot % this.cols) * TILE + TILE / 2, Math.floor(spot / this.cols) * TILE + TILE / 2);
+    sfx.key();
+    this.game.events.emit('toast', 'Emergency keycard dispensed');
   }
 
   private collect(item: Phaser.Physics.Arcade.Sprite) {
