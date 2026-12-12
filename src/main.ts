@@ -5,7 +5,7 @@ import { UIScene } from './scenes/UI';
 
 function start() {
   document.getElementById('loading')?.remove();
-  new Phaser.Game({
+  const game = new Phaser.Game({
     type: Phaser.AUTO,
     parent: 'game',
     backgroundColor: '#05070b',
@@ -14,6 +14,10 @@ function start() {
     input: { activePointers: 4 },
     scene: [MenuScene, GameScene, UIScene],
   });
+  // Phone browsers resize the visible area when toolbars show/hide or the phone rotates.
+  const refresh = () => setTimeout(() => game.scale.refresh(), 50);
+  window.visualViewport?.addEventListener('resize', refresh);
+  window.addEventListener('orientationchange', refresh);
 }
 
 // Wait briefly for the display font so text renders in it from the first frame.

@@ -188,7 +188,8 @@ export class GameScene extends Phaser.Scene {
 
     const cam = this.cameras.main;
     cam.setBackgroundColor('#07090d');
-    cam.setBounds(0, 0, W, H);
+    // Let the camera run a little past the hull so the marine never hides under the HUD or your thumbs.
+    cam.setBounds(-TILE * 2, -TILE * 3, W + TILE * 4, H + TILE * 6);
     cam.startFollow(this.player, true, 0.15, 0.15);
     cam.setRoundPixels(true);
     this.fitZoom();
