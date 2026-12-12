@@ -12,7 +12,7 @@ export const controls = {
   emp: false, // one-shot: set by UI, consumed by the game
 };
 
-export const START_O2 = 800;
+export const START_O2 = 650;
 export const MAX_O2 = 999;
 
 export const run = {

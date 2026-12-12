@@ -25,13 +25,14 @@ interface Pod extends Phaser.Physics.Arcade.Sprite {
 }
 
 const PLAYER_SPEED = 165;
-const FIRE_DELAY = 140;
+const FIRE_DELAY = 140; // aiming yourself
+const AUTO_FIRE_DELAY = 260; // auto-aim fires slower, so manual aim is worth learning
 const BOLT_SPEED = 560;
-const AUTO_RANGE = 270;
+const AUTO_RANGE = 190;
 
 const ALIEN = {
-  drone: { hp: 2, speed: 100, touch: 7, score: 10 },
-  spitter: { hp: 4, speed: 72, touch: 10, score: 25 },
+  drone: { hp: 2, speed: 125, touch: 12, score: 10 },
+  spitter: { hp: 5, speed: 80, touch: 14, score: 25 },
 };
 
 export class GameScene extends Phaser.Scene {
@@ -66,7 +67,7 @@ export class GameScene extends Phaser.Scene {
   create() {
     const lvl = LEVELS[run.level % LEVELS.length];
     const loop = Math.floor(run.level / LEVELS.length);
-    this.difficulty = 1 + loop * 0.4;
+    this.difficulty = 1 + run.level * 0.15 + loop * 0.15;
     this.done = false;
     this.physics.resume();
     this.doorAt.clear();
@@ -118,8 +119,8 @@ export class GameScene extends Phaser.Scene {
           case 'S': {
             const p = this.pods.create(cx, cy, 'pod') as Pod;
             p.kind = c === 'N' ? 'drone' : 'spitter';
-            p.maxHp = p.hp = Math.round((c === 'N' ? 8 : 12) * this.difficulty);
-            p.nextSpawn = this.time.now + 1500 + Math.random() * 2000;
+            p.maxHp = p.hp = Math.round((c === 'N' ? 10 : 16) * this.difficulty);
+            p.nextSpawn = this.time.now + 800 + Math.random() * 1500;
             if (p.kind === 'spitter') p.setTint(0xc9a0ff);
             (p.body as Phaser.Physics.Arcade.StaticBody).setCircle(15, 3, 3);
             this.tweens.add({ targets: p, scale: 1.08, duration: 600 + Math.random() * 300, yoyo: true, repeat: -1, ease: 'Sine.inOut' });
@@ -166,7 +167,7 @@ export class GameScene extends Phaser.Scene {
     this.physics.add.collider(this.acids, this.doors, (a) => (a as Phaser.GameObjects.GameObject).destroy());
     this.physics.add.overlap(this.player, this.acids, (_p, a) => {
       (a as Phaser.GameObjects.GameObject).destroy();
-      this.hurt(14);
+      this.hurt(20);
     });
     this.physics.add.overlap(this.player, this.pickups, (_p, i) => this.collect(i as Phaser.Physics.Arcade.Sprite));
 
@@ -200,6 +201,7 @@ export class GameScene extends Phaser.Scene {
     this.computeFlow(true);
     this.game.events.emit('toast', run.deck);
     (window as any).__hb = this; // handy for automated play-testing
+    (window as any).__run = run;
   }
 
   private fitZoom() {
@@ -213,7 +215,7 @@ export class GameScene extends Phaser.Scene {
     const dt = delta / 1000;
 
     // Oxygen slowly runs out: keep moving.
-    run.o2 -= dt * 1.2 * this.difficulty;
+    run.o2 -= dt * 1.6 * this.difficulty;
     if (run.o2 < 150 && time > this.nextAlarm) {
       sfx.alarm();
       this.nextAlarm = time + 1000;
@@ -227,6 +229,7 @@ export class GameScene extends Phaser.Scene {
 
     // Aiming: stick/arrows, then mouse, then auto-aim at the nearest visible target.
     let aim: Phaser.Math.Vector2 | null = null;
+    let auto = false;
     if (controls.aiming) {
       aim = new Phaser.Math.Vector2(controls.aimX, controls.aimY);
     } else if (controls.mouseDown) {
@@ -235,12 +238,13 @@ export class GameScene extends Phaser.Scene {
     } else if (run.autoFire) {
       const t = this.nearestTarget();
       if (t) aim = new Phaser.Math.Vector2(t.x - this.player.x, t.y - this.player.y);
+      auto = !!t;
     }
     if (aim && aim.lengthSq() > 0.0001) {
       aim.normalize();
       this.player.rotation = aim.angle();
       if (time > this.nextShot) {
-        this.nextShot = time + FIRE_DELAY;
+        this.nextShot = time + (auto ? AUTO_FIRE_DELAY : FIRE_DELAY);
         this.fire(aim);
       }
     } else if (mv.lengthSq() > 0.01) {
@@ -386,8 +390,8 @@ export class GameScene extends Phaser.Scene {
       label = 'Keycard';
       sfx.key();
     } else if (type === 'M') {
-      run.o2 = Math.min(MAX_O2, run.o2 + 150);
-      label = '+150 O2';
+      run.o2 = Math.min(MAX_O2, run.o2 + 120);
+      label = '+120 O2';
       sfx.pickup();
     } else if (type === 'E') {
       run.emps++;
@@ -504,11 +508,11 @@ export class GameScene extends Phaser.Scene {
         }
       }
 
-      if (a.kind === 'spitter' && a.los && dist < 230) {
+      if (a.kind === 'spitter' && a.los && dist < 280) {
         a.setVelocity(0, 0);
         a.rotation = Phaser.Math.Angle.Between(a.x, a.y, px, py);
         if (time > a.nextShot) {
-          a.nextShot = time + (1700 + Math.random() * 800) / this.difficulty;
+          a.nextShot = time + (1300 + Math.random() * 700) / this.difficulty;
           this.spit(a);
         }
         continue;
@@ -522,7 +526,7 @@ export class GameScene extends Phaser.Scene {
   private spit(a: Alien) {
     const ang = Phaser.Math.Angle.Between(a.x, a.y, this.player.x, this.player.y);
     const s = this.acids.create(a.x + Math.cos(ang) * 14, a.y + Math.sin(ang) * 14, 'acid') as Phaser.Physics.Arcade.Image;
-    (s.body as Body).setCircle(4, 2, 2).setVelocity(Math.cos(ang) * 230, Math.sin(ang) * 230);
+    (s.body as Body).setCircle(4, 2, 2).setVelocity(Math.cos(ang) * 270, Math.sin(ang) * 270);
     s.setDepth(4);
     this.time.delayedCall(2500, () => s.active && s.destroy());
     sfx.spit();
@@ -556,12 +560,12 @@ export class GameScene extends Phaser.Scene {
   // ---------- Hive pods ----------
 
   private updatePods(time: number) {
-    const cap = Math.round(36 + 8 * (this.difficulty - 1) * 2.5);
+    const cap = Math.round(50 + 40 * (this.difficulty - 1));
     const count = this.aliens.countActive();
     for (const p of this.pods.getChildren() as Pod[]) {
       if (time < p.nextSpawn) continue;
-      const near = Phaser.Math.Distance.Between(p.x, p.y, this.player.x, this.player.y) < 520;
-      const base = p.kind === 'drone' ? 2600 : 4500;
+      const near = Phaser.Math.Distance.Between(p.x, p.y, this.player.x, this.player.y) < 600;
+      const base = p.kind === 'drone' ? 1900 : 3500;
       p.nextSpawn = time + (base / this.difficulty) * (0.8 + Math.random() * 0.4);
       if (!near || count >= cap) continue;
       const tx = Math.floor(p.x / TILE);
