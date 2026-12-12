@@ -2,7 +2,7 @@ import Phaser from 'phaser';
 import { LEVELS } from '../levels';
 import { TILE } from '../textures';
 import { sfx } from '../sfx';
-import { controls, run, saveBest, MAX_O2 } from '../state';
+import { controls, run, saveBest, MAX_O2, SKILLS } from '../state';
 
 type Kind = 'drone' | 'spitter';
 type Body = Phaser.Physics.Arcade.Body;
@@ -26,13 +26,13 @@ interface Pod extends Phaser.Physics.Arcade.Sprite {
 
 const PLAYER_SPEED = 165;
 const FIRE_DELAY = 140; // aiming yourself
-const AUTO_FIRE_DELAY = 260; // auto-aim fires slower, so manual aim is worth learning
+const AUTO_FIRE_DELAY = 180; // auto-aim fires slower, so manual aim is worth learning
 const BOLT_SPEED = 560;
-const AUTO_RANGE = 190;
+const AUTO_RANGE = 230;
 
 const ALIEN = {
-  drone: { hp: 2, speed: 125, touch: 12, score: 10 },
-  spitter: { hp: 5, speed: 80, touch: 14, score: 25 },
+  drone: { hp: 2, speed: 112, touch: 9, score: 10 },
+  spitter: { hp: 4, speed: 76, touch: 12, score: 25 },
 };
 
 export class GameScene extends Phaser.Scene {
@@ -67,7 +67,7 @@ export class GameScene extends Phaser.Scene {
   create() {
     const lvl = LEVELS[run.level % LEVELS.length];
     const loop = Math.floor(run.level / LEVELS.length);
-    this.difficulty = 1 + run.level * 0.15 + loop * 0.15;
+    this.difficulty = (1 + run.level * 0.1 + loop * 0.1) * SKILLS[run.skill].mult;
     this.done = false;
     this.physics.resume();
     this.doorAt.clear();
@@ -119,7 +119,7 @@ export class GameScene extends Phaser.Scene {
           case 'S': {
             const p = this.pods.create(cx, cy, 'pod') as Pod;
             p.kind = c === 'N' ? 'drone' : 'spitter';
-            p.maxHp = p.hp = Math.round((c === 'N' ? 10 : 16) * this.difficulty);
+            p.maxHp = p.hp = Math.round((c === 'N' ? 8 : 12) * this.difficulty);
             p.nextSpawn = this.time.now + 800 + Math.random() * 1500;
             if (p.kind === 'spitter') p.setTint(0xc9a0ff);
             (p.body as Phaser.Physics.Arcade.StaticBody).setCircle(15, 3, 3);
@@ -167,7 +167,7 @@ export class GameScene extends Phaser.Scene {
     this.physics.add.collider(this.acids, this.doors, (a) => (a as Phaser.GameObjects.GameObject).destroy());
     this.physics.add.overlap(this.player, this.acids, (_p, a) => {
       (a as Phaser.GameObjects.GameObject).destroy();
-      this.hurt(20);
+      this.hurt(16);
     });
     this.physics.add.overlap(this.player, this.pickups, (_p, i) => this.collect(i as Phaser.Physics.Arcade.Sprite));
 
@@ -215,7 +215,7 @@ export class GameScene extends Phaser.Scene {
     const dt = delta / 1000;
 
     // Oxygen slowly runs out: keep moving.
-    run.o2 -= dt * 1.6 * this.difficulty;
+    run.o2 -= dt * 1.4 * this.difficulty;
     if (run.o2 < 150 && time > this.nextAlarm) {
       sfx.alarm();
       this.nextAlarm = time + 1000;
@@ -390,8 +390,8 @@ export class GameScene extends Phaser.Scene {
       label = 'Keycard';
       sfx.key();
     } else if (type === 'M') {
-      run.o2 = Math.min(MAX_O2, run.o2 + 120);
-      label = '+120 O2';
+      run.o2 = Math.min(MAX_O2, run.o2 + 140);
+      label = '+140 O2';
       sfx.pickup();
     } else if (type === 'E') {
       run.emps++;
@@ -425,7 +425,7 @@ export class GameScene extends Phaser.Scene {
 
   private hurt(amount: number) {
     if (this.done) return;
-    run.o2 -= amount;
+    run.o2 -= Math.round(amount * SKILLS[run.skill].mult);
     sfx.hurt();
     this.player.setTint(0xff5050);
     this.time.delayedCall(120, () => this.player.clearTint());
@@ -512,7 +512,7 @@ export class GameScene extends Phaser.Scene {
         a.setVelocity(0, 0);
         a.rotation = Phaser.Math.Angle.Between(a.x, a.y, px, py);
         if (time > a.nextShot) {
-          a.nextShot = time + (1300 + Math.random() * 700) / this.difficulty;
+          a.nextShot = time + (1500 + Math.random() * 800) / this.difficulty;
           this.spit(a);
         }
         continue;
@@ -560,12 +560,12 @@ export class GameScene extends Phaser.Scene {
   // ---------- Hive pods ----------
 
   private updatePods(time: number) {
-    const cap = Math.round(50 + 40 * (this.difficulty - 1));
+    const cap = Math.round(40 + 30 * (this.difficulty - 1));
     const count = this.aliens.countActive();
     for (const p of this.pods.getChildren() as Pod[]) {
       if (time < p.nextSpawn) continue;
       const near = Phaser.Math.Distance.Between(p.x, p.y, this.player.x, this.player.y) < 600;
-      const base = p.kind === 'drone' ? 1900 : 3500;
+      const base = p.kind === 'drone' ? 2400 : 4000;
       p.nextSpawn = time + (base / this.difficulty) * (0.8 + Math.random() * 0.4);
       if (!near || count >= cap) continue;
       const tx = Math.floor(p.x / TILE);

@@ -1,7 +1,7 @@
 import Phaser from 'phaser';
 import { makeTextures } from '../textures';
 import { unlockAudio } from '../sfx';
-import { resetRun, run } from '../state';
+import { resetRun, run, saveBest, SKILLS } from '../state';
 
 const FONT = 'Orbitron, sans-serif';
 
@@ -31,13 +31,13 @@ export class MenuScene extends Phaser.Scene {
     }
 
     const title = this.add
-      .text(w / 2, h * 0.18, 'HULL BREACH', { fontFamily: FONT, fontSize: `${Math.min(56, w / 8)}px`, color: '#e9f6ff', fontStyle: '900' })
+      .text(w / 2, h * 0.18, 'HULL BREACH', { fontFamily: FONT, fontSize: `${Math.min(56, w / 10.5)}px`, color: '#e9f6ff', fontStyle: '900' })
       .setOrigin(0.5)
       .setShadow(0, 0, '#2bb8ff', 18, true, true);
     this.tweens.add({ targets: title, alpha: 0.75, duration: 120, yoyo: true, repeat: -1, repeatDelay: 2600 });
 
     const story = this.add
-      .text(w / 2, h * 0.18 + Math.min(56, w / 8) * 0.8, 'The starship Meridian has been boarded.\nFight deck by deck to the lift before your oxygen runs out.', {
+      .text(w / 2, h * 0.18 + Math.min(56, w / 10.5) * 0.8, 'The starship Meridian has been boarded.\nFight deck by deck to the lift before your oxygen runs out.', {
         fontFamily: FONT,
         fontSize: '13px',
         color: '#9fb4c8',
@@ -47,8 +47,28 @@ export class MenuScene extends Phaser.Scene {
       })
       .setOrigin(0.5, 0);
 
+    // Difficulty picker
+    const rowY = story.y + story.height + 30;
+    const opts = SKILLS.map((sk, i) => {
+      const t = this.add
+        .text(w / 2 + (i - 1) * 104, rowY, sk.name, { fontFamily: FONT, fontSize: '15px', color: '#fff', fontStyle: '700', padding: { x: 12, y: 8 } })
+        .setOrigin(0.5)
+        .setInteractive({ useHandCursor: true });
+      t.on('pointerdown', () => {
+        run.skill = i;
+        saveBest();
+        paint();
+      });
+      return t;
+    });
+    const paint = () =>
+      opts.forEach((t, i) =>
+        t.setColor(i === run.skill ? '#05070b' : '#9fb4c8').setBackgroundColor(i === run.skill ? '#24f0c8' : 'rgba(255,255,255,0.06)'),
+      );
+    paint();
+
     const start = this.add
-      .text(w / 2, story.y + story.height + 34, 'TAP TO START', { fontFamily: FONT, fontSize: '20px', color: '#24f0c8', fontStyle: '700' })
+      .text(w / 2, rowY + 46, 'TAP TO START', { fontFamily: FONT, fontSize: '20px', color: '#24f0c8', fontStyle: '700' })
       .setOrigin(0.5);
     this.tweens.add({ targets: start, alpha: 0.3, duration: 700, yoyo: true, repeat: -1 });
 
@@ -70,13 +90,16 @@ export class MenuScene extends Phaser.Scene {
       this.add.text(x, h * 0.86 + 20, label, { fontFamily: FONT, fontSize: '10px', color: '#9fb4c8' }).setOrigin(0.5, 0);
     });
 
-    this.input.once('pointerdown', () => {
+    let started = false;
+    this.input.on('pointerdown', (_p: Phaser.Input.Pointer, over: Phaser.GameObjects.GameObject[]) => {
+      if (started || over.length) return;
+      started = true;
       unlockAudio();
       resetRun();
       this.scene.start('game');
       this.scene.launch('ui');
     });
-    this.input.keyboard?.once('keydown', () => this.input.emit('pointerdown'));
+    this.input.keyboard?.once('keydown', () => this.input.emit('pointerdown', null, []));
     const onResize = () => this.scene.restart();
     this.scale.once('resize', onResize);
     this.events.once('shutdown', () => this.scale.off('resize', onResize));

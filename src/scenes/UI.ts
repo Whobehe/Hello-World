@@ -1,5 +1,5 @@
 import Phaser from 'phaser';
-import { controls, run, resetRun, saveBest, START_O2 } from '../state';
+import { controls, run, resetRun, saveBest, SKILLS } from '../state';
 import { toggleMute } from '../sfx';
 
 const STICK_R = 56;
@@ -234,7 +234,7 @@ export class UIScene extends Phaser.Scene {
     const low = o2 < 150 && !run.over;
     this.bar.clear();
     this.bar.fillStyle(0x1a2330).fillRect(40, 11, bw, 12);
-    this.bar.fillStyle(low ? 0xff4a4a : o2 < 300 ? 0xffb02e : 0x34c8ff).fillRect(40, 11, bw * Math.min(1, o2 / START_O2), 12);
+    this.bar.fillStyle(low ? 0xff4a4a : o2 < 300 ? 0xffb02e : 0x34c8ff).fillRect(40, 11, bw * Math.min(1, o2 / SKILLS[run.skill].o2), 12);
     this.bar.lineStyle(1, 0x7fd4ff, 0.6).strokeRect(40.5, 11.5, bw, 12);
     this.o2Text.setText(String(Math.ceil(o2))).setX(48 + bw);
     this.scoreText.setText(String(run.score));
@@ -254,7 +254,7 @@ export class UIScene extends Phaser.Scene {
 
   private showGameOver() {
     this.overText.setText(
-      `SUIT FAILURE\n\nReached deck ${run.level + 1}\nScore ${run.score}\nBest ${run.best}\n\nTap to try again`,
+      `SUIT FAILURE\n\nReached deck ${run.level + 1} on ${SKILLS[run.skill].name}\nScore ${run.score}\nBest ${run.best}\n\nTap to try again`,
     );
     this.overPanel.setVisible(true).setAlpha(0);
     this.tweens.add({ targets: this.overPanel, alpha: 1, duration: 400 });
