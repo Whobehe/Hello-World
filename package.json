@@ -8,7 +8,7 @@
     "dev": "vite --host",
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview --host",
-    "check-levels": "node scripts/check-levels.mjs"
+    "check-levels": "node scripts/check-levels.ts"
   },
   "dependencies": {
     "phaser": "3.90.0"

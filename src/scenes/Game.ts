@@ -1,10 +1,11 @@
 import Phaser from 'phaser';
-import { LEVELS } from '../levels';
+import { getDeck, TOTAL_DECKS } from '../decks';
+import { SECTIONS } from '../gen';
 import { TILE } from '../textures';
 import { sfx } from '../sfx';
 import { controls, run, saveBest, MAX_O2, SKILLS, power } from '../state';
 
-type Kind = 'drone' | 'spitter';
+type Kind = 'drone' | 'spitter' | 'brute';
 type Body = Phaser.Physics.Arcade.Body;
 
 interface Alien extends Phaser.Physics.Arcade.Sprite {
@@ -34,12 +35,18 @@ const FIRE_DELAY = 140; // aiming yourself
 const AUTO_FIRE_DELAY = 180; // auto-aim fires slower, so manual aim is worth learning
 const BOLT_SPEED = 560;
 const HACK_MS = 1500; // how long to hold against a blast door to override it
-const SPREAD = [1, 2, 3, 5]; // bolts per shot at each Spread shot level
+const SPREAD = [1, 2, 3, 4, 5]; // bolts per shot at each Spread shot level
 const AUTO_RANGE = 230;
 
 const ALIEN = {
   drone: { hp: 2, speed: 112, touch: 9, score: 10 },
   spitter: { hp: 4, speed: 76, touch: 12, score: 25 },
+  brute: { hp: 10, speed: 62, touch: 24, score: 60 },
+};
+const POD = {
+  N: { kind: 'drone' as Kind, hp: 8, every: 2400, tint: 0xffffff },
+  S: { kind: 'spitter' as Kind, hp: 12, every: 4000, tint: 0xc9a0ff },
+  B: { kind: 'brute' as Kind, hp: 18, every: 5500, tint: 0xffa070 },
 };
 
 export class GameScene extends Phaser.Scene {
@@ -73,6 +80,13 @@ export class GameScene extends Phaser.Scene {
   private hackTick = 0;
   private hpMult = 1;
   private eliteChance = 0;
+  private spawnRate = 1;
+  private podHpMult = 1;
+  private speedMult = 1;
+  private dmgMult = 1;
+  private drain = 1;
+  private cap = 40;
+  private broodLimit = 5;
   private nextAlarm = 0;
   private nextThump = 0;
   private done = false;
@@ -82,20 +96,28 @@ export class GameScene extends Phaser.Scene {
   }
 
   create() {
-    const lvl = LEVELS[run.level % LEVELS.length];
-    const loop = Math.floor(run.level / LEVELS.length);
-    // Aliens get tougher every deck and as you upgrade, so the challenge keeps pace with you.
+    const lvl = getDeck(run.level);
+    // Aliens get tougher every deck AND as you upgrade, so the challenge keeps pace with you.
     const pw = power();
-    this.difficulty = (1 + run.level * 0.1 + loop * 0.1 + pw * 0.04) * SKILLS[run.skill].mult;
-    this.hpMult = 1 + pw * 0.15;
-    this.eliteChance = Math.min(0.35, pw * 0.04);
+    const d = run.level;
+    const mult = SKILLS[run.skill].mult;
+    this.difficulty = (1 + d * 0.03 + pw * 0.02) * mult;
+    this.spawnRate = Math.min(3.2, 1 + d * 0.02 + pw * 0.012) * mult;
+    this.hpMult = 1 + d * 0.04 + pw * 0.08;
+    this.podHpMult = (1 + d * 0.04 + pw * 0.08) * mult;
+    this.speedMult = Math.min(1.45, 1 + d * 0.005 + pw * 0.006) * (0.92 + 0.08 * mult);
+    this.dmgMult = (1 + d * 0.012) * mult;
+    this.eliteChance = Math.min(0.45, pw * 0.012 + d * 0.004);
+    this.drain = 1.4 * mult * (1 + d * 0.004);
+    this.cap = Math.round(Math.min(90, 40 + d * 0.5 + pw));
+    this.broodLimit = Math.round(Math.min(14, 5 + d * 0.08 + pw * 0.08) * mult);
     run.keys = 0; // each deck has its own lift keycard
     this.hackIdx = -1;
     this.done = false;
     this.physics.resume();
     this.doorAt.clear();
     this.playerTile = -1;
-    run.deck = `Deck ${run.level + 1}: ${lvl.name}`;
+    run.deck = `Deck ${run.level + 1}/${TOTAL_DECKS}: ${lvl.name}`;
 
     this.rows = lvl.rows.length;
     this.cols = lvl.rows[0].length;
@@ -113,6 +135,10 @@ export class GameScene extends Phaser.Scene {
     const tiles = map.addTilesetImage('tiles')!;
     this.layer = map.createLayer(0, tiles, 0, 0)!;
     this.layer.setCollision([2, 3]);
+    const sec = SECTIONS[lvl.section];
+    this.layer.forEachTile((t) => {
+      t.tint = t.index >= 2 ? sec.wall : sec.floor;
+    });
     const W = this.cols * TILE;
     const H = this.rows * TILE;
     this.physics.world.setBounds(0, 0, W, H);
@@ -139,13 +165,15 @@ export class GameScene extends Phaser.Scene {
             break;
           }
           case 'N':
-          case 'S': {
+          case 'S':
+          case 'B': {
+            const spec = POD[c];
             const p = this.pods.create(cx, cy, 'pod') as Pod;
-            p.kind = c === 'N' ? 'drone' : 'spitter';
-            p.maxHp = p.hp = Math.round((c === 'N' ? 8 : 12) * this.difficulty * this.hpMult);
+            p.kind = spec.kind;
+            p.maxHp = p.hp = Math.round(spec.hp * this.podHpMult);
             p.nextSpawn = this.time.now + 800 + Math.random() * 1500;
             p.brood = [];
-            if (p.kind === 'spitter') p.setTint(0xc9a0ff);
+            if (spec.tint !== 0xffffff) p.setTint(spec.tint);
             (p.body as Phaser.Physics.Arcade.StaticBody).setCircle(15, 3, 3);
             this.tweens.add({ targets: p, scale: 1.08, duration: 600 + Math.random() * 300, yoyo: true, repeat: -1, ease: 'Sine.inOut' });
             break;
@@ -245,7 +273,7 @@ export class GameScene extends Phaser.Scene {
     const dt = delta / 1000;
 
     // Oxygen slowly runs out: keep moving.
-    run.o2 -= dt * 1.4 * this.difficulty;
+    run.o2 -= dt * this.drain;
     if (run.o2 < 150 && time > this.nextAlarm) {
       sfx.alarm();
       this.nextAlarm = time + 1000;
@@ -255,7 +283,8 @@ export class GameScene extends Phaser.Scene {
     // Movement
     const mv = new Phaser.Math.Vector2(controls.moveX, controls.moveY);
     if (mv.lengthSq() > 1) mv.normalize();
-    this.player.setVelocity(mv.x * PLAYER_SPEED, mv.y * PLAYER_SPEED);
+    const speed = PLAYER_SPEED * (1 + 0.06 * run.up.speed);
+    this.player.setVelocity(mv.x * speed, mv.y * speed);
 
     // Aiming: stick/arrows, then mouse, then auto-aim at the nearest visible target.
     let aim: Phaser.Math.Vector2 | null = null;
@@ -274,7 +303,7 @@ export class GameScene extends Phaser.Scene {
       aim.normalize();
       this.player.rotation = aim.angle();
       if (time > this.nextShot) {
-        this.nextShot = time + (auto ? AUTO_FIRE_DELAY : FIRE_DELAY) * 0.85 ** run.up.rate;
+        this.nextShot = time + (auto ? AUTO_FIRE_DELAY : FIRE_DELAY) * 0.88 ** run.up.rate;
         this.fire(aim);
       }
     } else if (mv.lengthSq() > 0.01) {
@@ -323,7 +352,7 @@ export class GameScene extends Phaser.Scene {
 
   private fire(dir: Phaser.Math.Vector2) {
     const n = SPREAD[run.up.spread];
-    const dmg = 1 + run.up.dmg * 0.5;
+    const dmg = 1 + run.up.dmg * 0.4;
     const fan = n >= 5 ? 0.13 : 0.11; // radians between bolts
     for (let i = 0; i < n; i++) {
       const ang = dir.angle() + (i - (n - 1) / 2) * fan;
@@ -331,7 +360,7 @@ export class GameScene extends Phaser.Scene {
       const vy = Math.sin(ang);
       const b = this.bolts.create(this.player.x + vx * 16, this.player.y + vy * 16, 'bolt') as Phaser.Physics.Arcade.Image;
       b.setRotation(ang).setDepth(4);
-      if (run.up.dmg > 0) b.setScale(1 + run.up.dmg * 0.08).setTint(run.up.dmg >= 3 ? 0xd2a8ff : 0xffffff);
+      if (run.up.dmg > 0) b.setScale(1 + Math.min(run.up.dmg, 8) * 0.06).setTint(run.up.dmg >= 7 ? 0xff9ad2 : run.up.dmg >= 3 ? 0xd2a8ff : 0xffffff);
       (b.body as Body).setSize(8, 8).setVelocity(vx * BOLT_SPEED, vy * BOLT_SPEED);
       b.setData('die', this.time.now + 700);
       b.setData('dmg', dmg);
@@ -548,7 +577,7 @@ export class GameScene extends Phaser.Scene {
 
   private hurt(amount: number) {
     if (this.done) return;
-    run.o2 -= Math.round(amount * SKILLS[run.skill].mult * (1 - 0.12 * run.up.armor));
+    run.o2 -= Math.round(amount * this.dmgMult * (1 - 0.08 * run.up.armor));
     sfx.hurt();
     this.player.setTint(0xff5050);
     this.time.delayedCall(120, () => this.player.clearTint());
@@ -580,7 +609,8 @@ export class GameScene extends Phaser.Scene {
     this.cameras.main.once('camerafadeoutcomplete', () => {
       run.level++;
       saveBest();
-      this.game.events.emit('armoury'); // the UI restarts this scene when you leave the armoury
+      // After the last deck the ship is yours; otherwise the UI shows the armoury and restarts this scene.
+      this.game.events.emit(run.level >= TOTAL_DECKS ? 'victory' : 'armoury');
     });
   }
 
@@ -592,7 +622,7 @@ export class GameScene extends Phaser.Scene {
     a.kind = kind;
     a.elite = Math.random() < this.eliteChance;
     a.hp = spec.hp * this.hpMult * (a.elite ? 2.5 : 1);
-    a.speed = spec.speed * (0.9 + Math.random() * 0.2) * (1 + (this.difficulty - 1) * 0.3) * (a.elite ? 1.15 : 1);
+    a.speed = spec.speed * (0.9 + Math.random() * 0.2) * this.speedMult * (a.elite ? 1.15 : 1);
     a.nextHit = 0;
     a.nextShot = this.time.now + 1000 + Math.random() * 1500;
     a.nextLos = 0;
@@ -600,7 +630,8 @@ export class GameScene extends Phaser.Scene {
     a.setDepth(3);
     const body = a.body as Body;
     if (kind === 'drone') body.setCircle(10, 4, 4);
-    else body.setCircle(12, 4, 4);
+    else if (kind === 'spitter') body.setCircle(12, 4, 4);
+    else body.setCircle(15, 5, 5);
     if (a.elite) a.setTint(0xff6b5a);
     a.setScale(0.2);
     this.tweens.add({ targets: a, scale: a.elite ? 1.2 : 1, duration: 250 });
@@ -641,7 +672,7 @@ export class GameScene extends Phaser.Scene {
         a.setVelocity(0, 0);
         a.rotation = Phaser.Math.Angle.Between(a.x, a.y, px, py);
         if (time > a.nextShot) {
-          a.nextShot = time + (1500 + Math.random() * 800) / this.difficulty;
+          a.nextShot = time + (1500 + Math.random() * 800) / Math.min(2.5, this.spawnRate);
           this.spit(a);
         }
         continue;
@@ -682,7 +713,7 @@ export class GameScene extends Phaser.Scene {
   private killAlien(a: Alien) {
     if (!a.active) return;
     run.score += ALIEN[a.kind].score * (a.elite ? 2 : 1);
-    this.goo.explode(a.kind === 'drone' ? 12 : 20, a.x, a.y);
+    this.goo.explode(a.kind === 'drone' ? 12 : a.kind === 'brute' ? 30 : 20, a.x, a.y);
     sfx.splat();
     a.destroy();
   }
@@ -690,15 +721,15 @@ export class GameScene extends Phaser.Scene {
   // ---------- Hive pods ----------
 
   private updatePods(time: number) {
-    const cap = Math.round(40 + 30 * (this.difficulty - 1));
+    const cap = this.cap;
     const count = this.aliens.countActive();
     // Pods in sealed rooms keep breeding, up to a limit per pod, so opening a door can unleash a swarm.
-    const broodLimit = Math.round(5 + 4 * (this.difficulty - 1));
+    const broodLimit = p0BroodLimit(this.broodLimit, count);
     for (const p of this.pods.getChildren() as Pod[]) {
       if (time < p.nextSpawn) continue;
       const sealed = !this.revealed[this.tileIndex(p.x, p.y)];
-      const base = p.kind === 'drone' ? 2400 : 4000;
-      p.nextSpawn = time + (base / this.difficulty) * (0.8 + Math.random() * 0.4);
+      const base = p.kind === 'drone' ? POD.N.every : p.kind === 'spitter' ? POD.S.every : POD.B.every;
+      p.nextSpawn = time + (base / this.spawnRate) * (0.8 + Math.random() * 0.4);
       if (sealed) {
         p.brood = p.brood.filter((a) => a.active);
         if (p.brood.length >= broodLimit) continue;
@@ -800,7 +831,7 @@ export class GameScene extends Phaser.Scene {
       p.clearTint();
       // Pods darken as they take damage.
       const shade = Math.round(120 + 135 * (p.hp / p.maxHp));
-      const base = p.kind === 'spitter' ? 0xc9a0ff : 0xffffff;
+      const base = p.kind === 'spitter' ? POD.S.tint : p.kind === 'brute' ? POD.B.tint : 0xffffff;
       const c = Phaser.Display.Color.IntegerToColor(base);
       p.setTint(Phaser.Display.Color.GetColor((c.red * shade) / 255, (c.green * shade) / 255, (c.blue * shade) / 255));
     });
@@ -880,4 +911,9 @@ export class GameScene extends Phaser.Scene {
       .setDepth(9);
     this.tweens.add({ targets: t, y: y - 26, alpha: 0, duration: 900, onComplete: () => t.destroy() });
   }
+}
+
+/** Sealed broods stop growing once the whole deck is crowded, to keep big decks smooth. */
+function p0BroodLimit(limit: number, aliveNow: number) {
+  return aliveNow >= 130 ? 0 : limit;
 }

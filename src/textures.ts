@@ -82,6 +82,17 @@ export function makeTextures(scene: Phaser.Scene) {
     g.fillStyle(0xffd23c).fillCircle(21, 12, 2).fillCircle(21, 20, 2);
   });
 
+  // Brute: a hulking armoured alien that soaks up fire and hits hard.
+  tex('brute', 40, 40, () => {
+    g.fillStyle(0x000000, 0.35).fillEllipse(20, 23, 38, 30);
+    g.fillStyle(0x4a1f12).fillEllipse(19, 20, 36, 32);
+    g.fillStyle(0x8a3a1c).fillEllipse(17, 20, 28, 26);
+    g.fillStyle(0xc4642c);
+    [[11, 9], [11, 31], [6, 20]].forEach(([x, y]) => g.fillEllipse(x, y, 10, 8)); // armour plates
+    g.fillStyle(0x2a0f08).fillRect(27, 8, 10, 6).fillRect(27, 26, 10, 6); // claws
+    g.fillStyle(0xffe14a).fillCircle(29, 16, 2.5).fillCircle(29, 24, 2.5);
+  });
+
   tex('pod', 36, 36, () => {
     g.fillStyle(0x000000, 0.35).fillEllipse(18, 22, 34, 22);
     g.fillStyle(0x4b1e3f).fillEllipse(18, 18, 34, 32);

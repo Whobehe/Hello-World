@@ -1,7 +1,8 @@
 import Phaser from 'phaser';
 import { makeTextures } from '../textures';
 import { unlockAudio } from '../sfx';
-import { resetRun, run, saveBest, SKILLS } from '../state';
+import { resetRun, run, saveBest, SKILLS, loadCheckpoint, restoreCheckpoint } from '../state';
+import { TOTAL_DECKS } from '../decks';
 
 const FONT = 'Orbitron, sans-serif';
 
@@ -67,12 +68,38 @@ export class MenuScene extends Phaser.Scene {
       );
     paint();
 
-    const start = this.add
-      .text(w / 2, rowY + 46, 'TAP TO START', { fontFamily: FONT, fontSize: '20px', color: '#24f0c8', fontStyle: '700' })
-      .setOrigin(0.5);
-    this.tweens.add({ targets: start, alpha: 0.3, duration: 700, yoyo: true, repeat: -1 });
+    const cp = loadCheckpoint();
+    const begin = (fromCheckpoint: boolean) => {
+      if (started) return;
+      started = true;
+      unlockAudio();
+      if (!fromCheckpoint || !restoreCheckpoint()) resetRun();
+      this.scene.start('game');
+      this.scene.launch('ui');
+    };
+    let started = false;
+    let start: Phaser.GameObjects.Text;
+    if (cp) {
+      // A saved run: offer to continue it or start over.
+      const mk = (x: number, label: string, fill: string, onTap: () => void) =>
+        this.add
+          .text(x, rowY + 50, label, { fontFamily: FONT, fontSize: '15px', color: '#05070b', fontStyle: '700', backgroundColor: fill, padding: { x: 14, y: 10 } })
+          .setOrigin(0.5)
+          .setInteractive({ useHandCursor: true })
+          .on('pointerdown', onTap);
+      start = mk(w / 2 - 92, `Continue deck ${cp.level + 1}`, '#24f0c8', () => begin(true));
+      mk(w / 2 + 92, 'New game', '#9fb4c8', () => begin(false));
+      this.add
+        .text(w / 2, rowY + 84, `Saved run: ${SKILLS[cp.skill].name}, deck ${cp.level + 1} of ${TOTAL_DECKS}` + (run.best > 0 ? `   ·   Best ${run.best}` : ''), { fontFamily: FONT, fontSize: '11px', color: '#9fb4c8' })
+        .setOrigin(0.5);
+    } else {
+      start = this.add
+        .text(w / 2, rowY + 46, 'TAP TO START', { fontFamily: FONT, fontSize: '20px', color: '#24f0c8', fontStyle: '700' })
+        .setOrigin(0.5);
+      this.tweens.add({ targets: start, alpha: 0.3, duration: 700, yoyo: true, repeat: -1 });
+    }
 
-    if (run.best > 0) {
+    if (run.best > 0 && !cp) {
       this.add.text(w / 2, start.y + 30, `Best ${run.best}`, { fontFamily: FONT, fontSize: '13px', color: '#ffe28a' }).setOrigin(0.5);
     }
 
@@ -82,6 +109,7 @@ export class MenuScene extends Phaser.Scene {
       ['emp', 'EMP'],
       ['chip', 'Parts'],
       ['pod', 'Hive pod'],
+      ['brute', 'Brute'],
     ];
     const gap = Math.min(86, (w - 20) / legend.length);
     legend.forEach(([key, label], i) => {
@@ -90,16 +118,11 @@ export class MenuScene extends Phaser.Scene {
       this.add.text(x, h * 0.86 + 20, label, { fontFamily: FONT, fontSize: '10px', color: '#9fb4c8' }).setOrigin(0.5, 0);
     });
 
-    let started = false;
+    // With no saved run, tapping anywhere starts; with one, use the buttons.
     this.input.on('pointerdown', (_p: Phaser.Input.Pointer, over: Phaser.GameObjects.GameObject[]) => {
-      if (started || over.length) return;
-      started = true;
-      unlockAudio();
-      resetRun();
-      this.scene.start('game');
-      this.scene.launch('ui');
+      if (!over.length && !cp) begin(false);
     });
-    this.input.keyboard?.once('keydown', () => this.input.emit('pointerdown', null, []));
+    this.input.keyboard?.once('keydown', () => begin(!!cp));
     const onResize = () => this.scene.restart();
     this.scale.once('resize', onResize);
     this.events.once('shutdown', () => this.scale.off('resize', onResize));

@@ -1,5 +1,6 @@
 import Phaser from 'phaser';
-import { controls, run, resetRun, saveBest, SKILLS, UPGRADES, upgradeCost } from '../state';
+import { controls, run, resetRun, saveBest, SKILLS, UPGRADES, upgradeCost, saveCheckpoint, restoreCheckpoint, loadCheckpoint, clearCheckpoint, MAX_O2 } from '../state';
+import { TOTAL_DECKS } from '../decks';
 import { sfx, toggleMute } from '../sfx';
 
 const STICK_R = 56;
@@ -27,8 +28,6 @@ export class UIScene extends Phaser.Scene {
   private empBtn!: Phaser.GameObjects.Container;
   private autoBtn!: Phaser.GameObjects.Container;
   private muteBtn!: Phaser.GameObjects.Container;
-  private overPanel!: Phaser.GameObjects.Container;
-  private overText!: Phaser.GameObjects.Text;
   private move!: Stick;
   private aim!: Stick;
   private keys!: Record<string, Phaser.Input.Keyboard.Key>;
@@ -87,11 +86,6 @@ export class UIScene extends Phaser.Scene {
     this.move = this.makeStick(0x7fd4ff);
     this.aim = this.makeStick(0xff8a5a);
 
-    this.overText = this.add
-      .text(0, 0, '', { fontFamily: FONT, fontSize: '16px', color: '#ffffff', align: 'center', lineSpacing: 10 })
-      .setOrigin(0.5);
-    this.overPanel = this.add.container(0, 0, [this.add.rectangle(0, 0, 4000, 4000, 0x000000, 0.75), this.overText]).setVisible(false);
-
     this.input.addPointer(3);
     this.input.on('pointerdown', this.onDown, this);
     this.input.on('pointermove', this.onMove, this);
@@ -105,10 +99,12 @@ export class UIScene extends Phaser.Scene {
     this.game.events.on('toast', this.toast, this);
     this.game.events.on('gameover', this.showGameOver, this);
     this.game.events.on('armoury', this.showArmoury, this);
+    this.game.events.on('victory', this.showVictory, this);
     this.events.once('shutdown', () => {
       this.game.events.off('toast', this.toast, this);
       this.game.events.off('gameover', this.showGameOver, this);
       this.game.events.off('armoury', this.showArmoury, this);
+      this.game.events.off('victory', this.showVictory, this);
     });
 
     this.scale.on('resize', this.layout, this);
@@ -148,14 +144,13 @@ export class UIScene extends Phaser.Scene {
     this.empBtn.setPosition(w - 44, 92);
     this.autoBtn.setPosition(w - 44, 150);
     this.muteBtn.setPosition(w - 44, 198);
-    this.overText.setPosition(w / 2, h / 2);
   }
 
   // ---------- Input ----------
 
   private onDown(p: Phaser.Input.Pointer, over: Phaser.GameObjects.GameObject[]) {
     if (over.length) return;
-    if (run.over) return this.restart();
+    if (run.over || this.armoury) return;
     if (!p.wasTouch) {
       controls.mouseDown = true;
       controls.mouseX = p.x;
@@ -241,7 +236,7 @@ export class UIScene extends Phaser.Scene {
     this.bar.lineStyle(1, 0x7fd4ff, 0.6).strokeRect(40.5, 11.5, bw, 12);
     this.o2Text.setText(String(Math.ceil(o2))).setX(48 + bw);
     this.scoreText.setText(String(run.score));
-    this.invText.setText(`Parts ${run.parts}    EMP ${run.emps}    Keycard: ${run.keys > 0 ? 'found' : 'missing'}    ${run.deck}`);
+    this.invText.setText(`Parts ${run.parts}    EMP ${run.emps}    Keycard: ${run.keys > 0 ? 'found' : 'missing'}${this.scale.width < 600 ? '\n' : '    '}${run.deck}`);
     this.lowO2.setVisible(low && Math.floor(time / 400) % 2 === 0);
     this.alarm.setFillStyle(0xff0000, low ? 0.08 + 0.06 * Math.sin(time / 150) : 0);
     (this.empBtn.getAt(0) as Phaser.GameObjects.Arc).setFillStyle(0x2f5bff, run.emps > 0 ? 0.6 : 0.15);
@@ -255,43 +250,84 @@ export class UIScene extends Phaser.Scene {
     this.toastTimer = this.time.delayedCall(1800, () => this.tweens.add({ targets: this.toastText, alpha: 0, duration: 500 }));
   }
 
-  /** Between decks: spend parts on upgrades, then continue. */
-  private showArmoury() {
-    this.armoury?.destroy();
+  private releaseSticks() {
     for (const st of [this.move, this.aim]) {
       st.id = null;
       st.base.setVisible(false);
       st.knob.setVisible(false);
     }
     Object.assign(controls, { moveX: 0, moveY: 0, aiming: false, mouseDown: false });
+  }
 
+  private txt(x: number, y: number, t: string, size: number, color: string, bold = false) {
+    return this.add.text(x, y, t, { fontFamily: FONT, fontSize: `${size}px`, color, fontStyle: bold ? '700' : '400', align: 'center' });
+  }
+
+  /** A full-screen panel with a title, a message and a row of buttons. */
+  private modal(title: string, color: string, body: string, buttons: [string, number, () => void][]) {
+    this.armoury?.destroy();
+    this.releaseSticks();
     const { width: w, height: h } = this.scale;
-    const pw = Math.min(500, w - 24);
-    const x0 = (w - pw) / 2;
-    const rowH = h < 480 ? 48 : 64;
-    const top = Math.max(8, (h - (92 + rowH * 4 + 56)) / 2);
     const c = this.add.container(0, 0).setDepth(50);
     this.armoury = c;
-    const txt = (x: number, y: number, t: string, size: number, color: string, bold = false) =>
-      this.add.text(x, y, t, { fontFamily: FONT, fontSize: `${size}px`, color, fontStyle: bold ? '700' : '400' });
+    c.add(this.add.rectangle(0, 0, w, h, 0x05070b, 0.92).setOrigin(0).setInteractive());
+    const t = this.txt(w / 2, 0, title, 24, color, true).setOrigin(0.5, 0);
+    const b = this.txt(w / 2, 0, body, 14, '#d8e2ee').setOrigin(0.5, 0).setLineSpacing(8);
+    const bw = Math.min(220, (w - 40) / buttons.length - 12);
+    const total = t.height + 18 + b.height + 28 + 46;
+    let y = Math.max(12, (h - total) / 2);
+    t.setY(y);
+    b.setY((y += t.height + 18));
+    y += b.height + 28;
+    c.add([t, b]);
+    buttons.forEach(([label, fill, onTap], i) => {
+      const x = w / 2 + (i - (buttons.length - 1) / 2) * (bw + 12);
+      const r = this.add.rectangle(x, y, bw, 46, fill).setOrigin(0.5, 0).setInteractive({ useHandCursor: true });
+      r.on('pointerdown', onTap);
+      c.add([r, this.txt(x, y + 23, label, 14, '#ffffff', true).setOrigin(0.5)]);
+    });
+    c.setAlpha(0);
+    this.tweens.add({ targets: c, alpha: 1, duration: 350 });
+  }
 
+  private closeModal() {
+    this.armoury?.destroy();
+    this.armoury = undefined;
+  }
+
+  /** Between decks: spend parts on upgrades, then continue. */
+  private showArmoury() {
+    this.armoury?.destroy();
+    this.releaseSticks();
+    const { width: w, height: h } = this.scale;
+    const twoCols = w >= 640;
+    const perCol = twoCols ? Math.ceil(UPGRADES.length / 2) : UPGRADES.length;
+    const rowH = Phaser.Math.Clamp(Math.floor((h - 150) / perCol), 44, 64);
+    const colW = twoCols ? Math.min(380, (w - 36) / 2) : Math.min(500, w - 24);
+    const gridW = twoCols ? colW * 2 + 12 : colW;
+    const gx = (w - gridW) / 2;
+    const top = Math.max(6, (h - (82 + rowH * perCol + 54)) / 2);
+    const c = this.add.container(0, 0).setDepth(50);
+    this.armoury = c;
     c.add(this.add.rectangle(0, 0, w, h, 0x05070b, 0.95).setOrigin(0).setInteractive());
-    c.add(txt(w / 2, top, 'ARMOURY', 22, '#24f0c8', true).setOrigin(0.5, 0));
-    c.add(txt(w / 2, top + 30, `Deck ${run.level} cleared. The aliens adapt as you upgrade.`, 11, '#9fb4c8').setOrigin(0.5, 0));
-    const partsT = txt(w / 2, top + 50, '', 15, '#ffe28a', true).setOrigin(0.5, 0);
+    c.add(this.txt(w / 2, top, 'ARMOURY', 22, '#24f0c8', true).setOrigin(0.5, 0));
+    c.add(this.txt(w / 2, top + 30, `Deck ${run.level} of ${TOTAL_DECKS} cleared. The aliens adapt as you upgrade.`, 11, '#9fb4c8').setOrigin(0.5, 0));
+    const partsT = this.txt(w / 2, top + 50, '', 15, '#ffe28a', true).setOrigin(0.5, 0);
     c.add(partsT);
 
     const refreshers: (() => void)[] = [];
     UPGRADES.forEach((u, i) => {
-      const y = top + 80 + i * rowH;
-      c.add(this.add.rectangle(x0, y, pw, rowH - 8, 0x111a24).setOrigin(0).setStrokeStyle(1, 0x2a3a4d));
-      c.add(txt(x0 + 12, y + (rowH > 56 ? 8 : 5), u.name, 14, '#ffffff', true));
-      c.add(txt(x0 + 12, y + (rowH > 56 ? 30 : 24), u.desc, 11, '#9fb4c8'));
+      const x0 = gx + (twoCols ? Math.floor(i / perCol) * (colW + 12) : 0);
+      const y = top + 78 + (i % perCol) * rowH;
+      const big = rowH > 54;
+      c.add(this.add.rectangle(x0, y, colW, rowH - 6, 0x111a24).setOrigin(0).setStrokeStyle(1, 0x2a3a4d));
+      c.add(this.txt(x0 + 10, y + (big ? 7 : 4), u.name, 13, '#ffffff', true).setOrigin(0, 0));
+      c.add(this.txt(x0 + 10, y + (big ? 28 : 22), u.desc, 10, '#9fb4c8').setOrigin(0, 0));
       const pips = this.add.graphics();
       c.add(pips);
-      const bw = 92;
-      const btn = this.add.rectangle(x0 + pw - bw - 8, y + 6, bw, rowH - 20, 0x24f0c8).setOrigin(0).setInteractive({ useHandCursor: true });
-      const btnT = txt(x0 + pw - bw / 2 - 8, y + (rowH - 8) / 2, '', 12, '#05070b', true).setOrigin(0.5);
+      const bw = 76;
+      const btn = this.add.rectangle(x0 + colW - bw - 6, y + 5, bw, rowH - 16, 0x24f0c8).setOrigin(0).setInteractive({ useHandCursor: true });
+      const btnT = this.txt(x0 + colW - bw / 2 - 6, y + (rowH - 6) / 2, '', 11, '#05070b', true).setOrigin(0.5);
       c.add([btn, btnT]);
       const refresh = () => {
         const lv = run.up[u.id];
@@ -299,8 +335,9 @@ export class UIScene extends Phaser.Scene {
         const maxed = lv >= u.max;
         const afford = !maxed && run.parts >= cost;
         pips.clear();
+        const pw = Math.min(8, Math.floor(90 / u.max) - 2);
         for (let k = 0; k < u.max; k++) {
-          pips.fillStyle(k < lv ? 0x24f0c8 : 0x2a3a4d).fillRect(x0 + pw - bw - 22 - (u.max - k) * 13, y + (rowH - 8) / 2 - 5, 9, 10);
+          pips.fillStyle(k < lv ? 0x24f0c8 : 0x2a3a4d).fillRect(x0 + colW - bw - 14 - (u.max - k) * (pw + 2), y + (rowH - 6) / 2 - 5, pw, 10);
         }
         btn.setFillStyle(maxed ? 0x2a3a4d : afford ? 0x24f0c8 : 0x3a4656);
         btnT.setText(maxed ? 'MAX' : `${cost} parts`).setColor(afford ? '#05070b' : '#c9d3df');
@@ -323,12 +360,13 @@ export class UIScene extends Phaser.Scene {
     };
     refreshAll();
 
-    const cy = top + 80 + 4 * rowH + 4;
-    const go = this.add.rectangle(w / 2, cy, Math.min(280, pw), 44, 0x2f5bff).setOrigin(0.5, 0).setInteractive({ useHandCursor: true });
-    c.add([go, txt(w / 2, cy + 22, `Continue to deck ${run.level + 1}`, 15, '#ffffff', true).setOrigin(0.5)]);
+    const cy = top + 78 + perCol * rowH + 2;
+    const go = this.add.rectangle(w / 2, cy, Math.min(280, gridW), 44, 0x2f5bff).setOrigin(0.5, 0).setInteractive({ useHandCursor: true });
+    c.add([go, this.txt(w / 2, cy + 22, `Continue to deck ${run.level + 1}`, 15, '#ffffff', true).setOrigin(0.5)]);
     go.on('pointerdown', () => {
-      c.destroy();
-      this.armoury = undefined;
+      this.closeModal();
+      run.o2 = Math.min(MAX_O2, run.o2 + 80 * run.up.tank);
+      saveCheckpoint(); // a retry after dying starts here
       this.scene.get('game').scene.restart();
     });
     c.setAlpha(0);
@@ -336,21 +374,37 @@ export class UIScene extends Phaser.Scene {
   }
 
   private showGameOver() {
-    this.overText.setText(
-      `SUIT FAILURE\n\nReached deck ${run.level + 1} on ${SKILLS[run.skill].name}\nScore ${run.score}\nBest ${run.best}\n\nTap to try again`,
-    );
-    this.overPanel.setVisible(true).setAlpha(0);
-    this.tweens.add({ targets: this.overPanel, alpha: 1, duration: 400 });
+    const cp = loadCheckpoint();
+    const canRetry = !!cp && cp.level === run.level;
+    const body = `Died on deck ${run.level + 1} of ${TOTAL_DECKS} (${SKILLS[run.skill].name})\nScore ${run.score}    Best ${run.best}`;
+    const buttons: [string, number, () => void][] = [];
+    if (canRetry) buttons.push([`Retry deck ${run.level + 1}`, 0x1f8a6a, () => this.restartFrom(true)]);
+    buttons.push(['New game', 0x2f5bff, () => this.restartFrom(false)]);
+    this.modal('SUIT FAILURE', '#ff5a5a', body, buttons);
   }
 
-  private restart() {
-    this.overPanel.setVisible(false);
-    for (const s of [this.move, this.aim]) {
-      s.id = null;
-      s.base.setVisible(false);
-      s.knob.setVisible(false);
-    }
-    resetRun();
+  private showVictory() {
+    clearCheckpoint();
+    run.over = true;
+    saveBest();
+    this.modal(
+      'SHIP RECLAIMED',
+      '#24f0c8',
+      `You fought through all ${TOTAL_DECKS} decks of the Meridian on ${SKILLS[run.skill].name}.\nFinal score ${run.score}    Best ${run.best}`,
+      [['Title screen', 0x2f5bff, () => this.toTitle()]],
+    );
+  }
+
+  private restartFrom(checkpoint: boolean) {
+    this.closeModal();
+    this.releaseSticks();
+    if (!checkpoint || !restoreCheckpoint()) resetRun();
     this.scene.get('game').scene.restart();
+  }
+
+  private toTitle() {
+    this.closeModal();
+    this.scene.stop('game');
+    this.scene.start('menu');
   }
 }
