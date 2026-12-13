@@ -16,6 +16,9 @@ interface Alien extends Phaser.Physics.Arcade.Sprite {
   nextLos: number;
   los: boolean;
   elite: boolean;
+  /** While sealed in a dark room: the inside of the door it presses against. */
+  doorX?: number;
+  doorY?: number;
 }
 
 interface Pod extends Phaser.Physics.Arcade.Sprite {
@@ -23,6 +26,7 @@ interface Pod extends Phaser.Physics.Arcade.Sprite {
   hp: number;
   maxHp: number;
   nextSpawn: number;
+  brood: Alien[];
 }
 
 const PLAYER_SPEED = 165;
@@ -70,6 +74,7 @@ export class GameScene extends Phaser.Scene {
   private hpMult = 1;
   private eliteChance = 0;
   private nextAlarm = 0;
+  private nextThump = 0;
   private done = false;
 
   constructor() {
@@ -139,6 +144,7 @@ export class GameScene extends Phaser.Scene {
             p.kind = c === 'N' ? 'drone' : 'spitter';
             p.maxHp = p.hp = Math.round((c === 'N' ? 8 : 12) * this.difficulty * this.hpMult);
             p.nextSpawn = this.time.now + 800 + Math.random() * 1500;
+            p.brood = [];
             if (p.kind === 'spitter') p.setTint(0xc9a0ff);
             (p.body as Phaser.Physics.Arcade.StaticBody).setCircle(15, 3, 3);
             this.tweens.add({ targets: p, scale: 1.08, duration: 600 + Math.random() * 300, yoyo: true, repeat: -1, ease: 'Sine.inOut' });
@@ -293,6 +299,7 @@ export class GameScene extends Phaser.Scene {
 
     this.updateAliens(time);
     this.updatePods(time);
+    this.thumpDoors(time);
 
     // Stepping away from a blast door cancels the override.
     if (this.hackIdx >= 0 && time - this.hackLast > 150) {
@@ -607,6 +614,10 @@ export class GameScene extends Phaser.Scene {
       const dist = Phaser.Math.Distance.Between(a.x, a.y, px, py);
       const ti = this.tileIndex(a.x, a.y);
       const steps = this.flow[ti];
+      if (steps < 0 && !this.revealed[ti]) {
+        this.crowdDoor(a, time);
+        continue;
+      }
       if (steps < 0 || steps > 24) {
         a.setVelocity(0, 0);
         continue;
@@ -681,12 +692,20 @@ export class GameScene extends Phaser.Scene {
   private updatePods(time: number) {
     const cap = Math.round(40 + 30 * (this.difficulty - 1));
     const count = this.aliens.countActive();
+    // Pods in sealed rooms keep breeding, up to a limit per pod, so opening a door can unleash a swarm.
+    const broodLimit = Math.round(5 + 4 * (this.difficulty - 1));
     for (const p of this.pods.getChildren() as Pod[]) {
-      if (time < p.nextSpawn || !this.revealed[this.tileIndex(p.x, p.y)]) continue;
-      const near = Phaser.Math.Distance.Between(p.x, p.y, this.player.x, this.player.y) < 600;
+      if (time < p.nextSpawn) continue;
+      const sealed = !this.revealed[this.tileIndex(p.x, p.y)];
       const base = p.kind === 'drone' ? 2400 : 4000;
       p.nextSpawn = time + (base / this.difficulty) * (0.8 + Math.random() * 0.4);
-      if (!near || count >= cap) continue;
+      if (sealed) {
+        p.brood = p.brood.filter((a) => a.active);
+        if (p.brood.length >= broodLimit) continue;
+      } else {
+        const near = Phaser.Math.Distance.Between(p.x, p.y, this.player.x, this.player.y) < 600;
+        if (!near || count >= cap) continue;
+      }
       const tx = Math.floor(p.x / TILE);
       const ty = Math.floor(p.y / TILE);
       const spots: number[][] = [];
@@ -697,7 +716,59 @@ export class GameScene extends Phaser.Scene {
         }
       if (!spots.length) continue;
       const [sx, sy] = Phaser.Utils.Array.GetRandom(spots);
-      this.spawnAlien(p.kind, sx * TILE + TILE / 2, sy * TILE + TILE / 2);
+      const a = this.spawnAlien(p.kind, sx * TILE + TILE / 2, sy * TILE + TILE / 2);
+      if (sealed) p.brood.push(a);
+    }
+  }
+
+  /** A sealed alien shuffles towards the nearest blast door of its room and waits there. */
+  private crowdDoor(a: Alien, time: number) {
+    if (a.doorX === undefined) {
+      a.doorX = a.x;
+      a.doorY = a.y;
+      const start = this.tileIndex(a.x, a.y);
+      const seen = new Set([start]);
+      const queue = [start];
+      search: for (let qi = 0; qi < queue.length; qi++) {
+        const i = queue[qi];
+        const x = i % this.cols;
+        for (const n of [i - this.cols, i + this.cols, x > 0 ? i - 1 : -1, x < this.cols - 1 ? i + 1 : -1]) {
+          if (n < 0 || n >= this.wall.length || seen.has(n)) continue;
+          seen.add(n);
+          if (this.doorAt.has(n)) {
+            a.doorX = (i % this.cols) * TILE + TILE / 2 + (Math.random() - 0.5) * 20;
+            a.doorY = Math.floor(i / this.cols) * TILE + TILE / 2 + (Math.random() - 0.5) * 20;
+            break search;
+          }
+          if (this.open(n)) queue.push(n);
+        }
+      }
+    }
+    const d = Phaser.Math.Distance.Between(a.x, a.y, a.doorX, a.doorY!);
+    if (d < 20) {
+      // Restless milling at the door.
+      const ang = time / 300 + a.x;
+      a.setVelocity(Math.cos(ang) * 20, Math.sin(ang) * 20);
+      return;
+    }
+    const ang = Phaser.Math.Angle.Between(a.x, a.y, a.doorX, a.doorY!);
+    a.setVelocity(Math.cos(ang) * a.speed * 0.4, Math.sin(ang) * a.speed * 0.4);
+    a.rotation = ang;
+  }
+
+  /** Doors with a crowd behind them shudder and thump when you're close: a warning, not a lock. */
+  private thumpDoors(time: number) {
+    if (time < this.nextThump) return;
+    this.nextThump = time + 900 + Math.random() * 600;
+    const near = (o: { x: number; y: number }, r: number) => Phaser.Math.Distance.Between(o.x, o.y, this.player.x, this.player.y) < r;
+    const sealed = (this.aliens.getChildren() as Alien[]).filter((a) => !this.revealed[this.tileIndex(a.x, a.y)]);
+    for (const d of this.doorAt.values()) {
+      if (!near(d, TILE * 7)) continue;
+      const crowd = sealed.filter((a) => Phaser.Math.Distance.Between(a.x, a.y, d.x, d.y) < TILE * 2).length;
+      if (crowd < 3) continue;
+      this.tweens.add({ targets: d, x: d.x + 2, duration: 40, yoyo: true, repeat: 2 });
+      sfx.thump();
+      return;
     }
   }
 

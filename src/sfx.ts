@@ -65,6 +65,7 @@ export const sfx = {
   pickup: () => { tone('square', 660, 660, 0.06, 0.15); tone('square', 990, 990, 0.08, 0.15, 0.06); },
   key: () => [523, 659, 784].forEach((f, i) => tone('triangle', f, f, 0.1, 0.25, i * 0.07)),
   door: () => { noise(0.35, 0.35, 400); tone('sawtooth', 90, 60, 0.35, 0.15); },
+  thump: () => { noise(0.14, 0.45, 260); tone('sine', 70, 40, 0.14, 0.35); },
   tick: () => tone('square', 1200, 1200, 0.03, 0.08),
   upgrade: () => [523, 784, 1047].forEach((f, i) => tone('square', f, f * 1.01, 0.09, 0.18, i * 0.06)),
   denied: () => tone('square', 140, 140, 0.2, 0.15),

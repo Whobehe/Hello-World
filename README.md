@@ -15,7 +15,8 @@ The starship *Meridian* has been boarded by aliens. Fight deck by deck to the li
 - **Oxygen** drains slowly all the time, and faster when aliens hit you. Grab O2 tanks.
 - **Each deck has one keycard.** The lift stays locked (red) until you've found it.
 - **Blast doors** open when you hold against them for a moment (watch the ring fill). What's behind them stays dark until you open them: loot, or a hive. Opening them is optional unless the keycard or lift is behind one.
-- **Hive pods** keep spawning aliens until you destroy them. Green pods spawn drones; purple pods spawn acid spitters. Pods behind closed doors stay dormant.
+- **Hive pods** keep spawning aliens until you destroy them. Green pods spawn drones; purple pods spawn acid spitters.
+- **Sealed rooms keep breeding.** Aliens build up behind closed doors and pour out when you open them. A door that shudders and thumps has a crowd waiting behind it.
 - **Parts** come from salvage on the floor (2 each) and destroyed hive pods (1 each). Spend them in the **armoury** after each deck on damage, fire rate, spread shot and suit plating.
 - **The aliens adapt.** The more you upgrade, the tougher they get, and armoured red elites start to appear.
 - Choose **Easy, Normal or Hard** on the title screen.
