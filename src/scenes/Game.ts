@@ -2,7 +2,7 @@ import Phaser from 'phaser';
 import { LEVELS } from '../levels';
 import { TILE } from '../textures';
 import { sfx } from '../sfx';
-import { controls, run, saveBest, MAX_O2, SKILLS } from '../state';
+import { controls, run, saveBest, MAX_O2, SKILLS, power } from '../state';
 
 type Kind = 'drone' | 'spitter';
 type Body = Phaser.Physics.Arcade.Body;
@@ -15,6 +15,7 @@ interface Alien extends Phaser.Physics.Arcade.Sprite {
   nextShot: number;
   nextLos: number;
   los: boolean;
+  elite: boolean;
 }
 
 interface Pod extends Phaser.Physics.Arcade.Sprite {
@@ -28,6 +29,8 @@ const PLAYER_SPEED = 165;
 const FIRE_DELAY = 140; // aiming yourself
 const AUTO_FIRE_DELAY = 180; // auto-aim fires slower, so manual aim is worth learning
 const BOLT_SPEED = 560;
+const HACK_MS = 1500; // how long to hold against a blast door to override it
+const SPREAD = [1, 2, 3, 5]; // bolts per shot at each Spread shot level
 const AUTO_RANGE = 230;
 
 const ALIEN = {
@@ -47,6 +50,8 @@ export class GameScene extends Phaser.Scene {
   private goo!: Phaser.GameObjects.Particles.ParticleEmitter;
   private sparks!: Phaser.GameObjects.Particles.ParticleEmitter;
   private lift!: Phaser.GameObjects.Image;
+  private fog!: Phaser.GameObjects.Graphics;
+  private hackRing!: Phaser.GameObjects.Graphics;
 
   private cols = 0;
   private rows = 0;
@@ -57,6 +62,13 @@ export class GameScene extends Phaser.Scene {
   private difficulty = 1;
   private nextShot = 0;
   private nextDenied = 0;
+  private revealed = new Uint8Array(0);
+  private hackIdx = -1;
+  private hackMs = 0;
+  private hackLast = 0;
+  private hackTick = 0;
+  private hpMult = 1;
+  private eliteChance = 0;
   private nextAlarm = 0;
   private done = false;
 
@@ -67,7 +79,13 @@ export class GameScene extends Phaser.Scene {
   create() {
     const lvl = LEVELS[run.level % LEVELS.length];
     const loop = Math.floor(run.level / LEVELS.length);
-    this.difficulty = (1 + run.level * 0.1 + loop * 0.1) * SKILLS[run.skill].mult;
+    // Aliens get tougher every deck and as you upgrade, so the challenge keeps pace with you.
+    const pw = power();
+    this.difficulty = (1 + run.level * 0.1 + loop * 0.1 + pw * 0.04) * SKILLS[run.skill].mult;
+    this.hpMult = 1 + pw * 0.15;
+    this.eliteChance = Math.min(0.35, pw * 0.04);
+    run.keys = 0; // each deck has its own lift keycard
+    this.hackIdx = -1;
     this.done = false;
     this.physics.resume();
     this.doorAt.clear();
@@ -119,7 +137,7 @@ export class GameScene extends Phaser.Scene {
           case 'S': {
             const p = this.pods.create(cx, cy, 'pod') as Pod;
             p.kind = c === 'N' ? 'drone' : 'spitter';
-            p.maxHp = p.hp = Math.round((c === 'N' ? 8 : 12) * this.difficulty);
+            p.maxHp = p.hp = Math.round((c === 'N' ? 8 : 12) * this.difficulty * this.hpMult);
             p.nextSpawn = this.time.now + 800 + Math.random() * 1500;
             if (p.kind === 'spitter') p.setTint(0xc9a0ff);
             (p.body as Phaser.Physics.Arcade.StaticBody).setCircle(15, 3, 3);
@@ -137,7 +155,7 @@ export class GameScene extends Phaser.Scene {
             break;
           }
           case 'X':
-            this.lift = this.add.image(cx, cy, 'lift').setScale(0.75);
+            this.lift = this.add.image(cx, cy, 'lift').setScale(0.75).setTint(0xff5050);
             this.tweens.add({ targets: this.lift, angle: 360, duration: 6000, repeat: -1 });
             break;
         }
@@ -152,7 +170,7 @@ export class GameScene extends Phaser.Scene {
 
     // Collisions
     this.physics.add.collider(this.player, this.layer);
-    this.physics.add.collider(this.player, this.doors, (_p, d) => this.tryOpen(d as Phaser.Physics.Arcade.Sprite));
+    this.physics.add.collider(this.player, this.doors, (_p, d) => this.hackDoor(d as Phaser.Physics.Arcade.Sprite));
     this.physics.add.collider(this.player, this.pods);
     this.physics.add.collider(this.aliens, this.layer);
     this.physics.add.collider(this.aliens, this.doors);
@@ -186,6 +204,12 @@ export class GameScene extends Phaser.Scene {
       tint: [0xbff4ff, 0x2bb8ff],
       emitting: false,
     }).setDepth(6);
+
+    // Rooms behind closed blast doors stay dark until opened.
+    this.fog = this.add.graphics().setDepth(8);
+    this.hackRing = this.add.graphics().setDepth(9);
+    this.revealed = new Uint8Array(this.cols * this.rows);
+    this.reveal(this.tileIndex(start.x, start.y), false);
 
     const cam = this.cameras.main;
     cam.setBackgroundColor('#07090d');
@@ -244,7 +268,7 @@ export class GameScene extends Phaser.Scene {
       aim.normalize();
       this.player.rotation = aim.angle();
       if (time > this.nextShot) {
-        this.nextShot = time + (auto ? AUTO_FIRE_DELAY : FIRE_DELAY);
+        this.nextShot = time + (auto ? AUTO_FIRE_DELAY : FIRE_DELAY) * 0.85 ** run.up.rate;
         this.fire(aim);
       }
     } else if (mv.lengthSq() > 0.01) {
@@ -270,18 +294,41 @@ export class GameScene extends Phaser.Scene {
     this.updateAliens(time);
     this.updatePods(time);
 
-    if (this.lift && Phaser.Math.Distance.Between(this.player.x, this.player.y, this.lift.x, this.lift.y) < 18) {
-      this.nextDeck();
+    // Stepping away from a blast door cancels the override.
+    if (this.hackIdx >= 0 && time - this.hackLast > 150) {
+      this.hackIdx = -1;
+      this.hackMs = 0;
+      this.hackRing.clear();
+    }
+
+    if (this.lift) {
+      const d = Phaser.Math.Distance.Between(this.player.x, this.player.y, this.lift.x, this.lift.y);
+      if (d < 18 && run.keys > 0) this.nextDeck();
+      else if (d < 30 && run.keys <= 0 && time > this.nextDenied) {
+        this.nextDenied = time + 2000;
+        sfx.denied();
+        this.game.events.emit('toast', "Lift locked: find this deck's keycard");
+      }
     }
   }
 
   // ---------- Player actions ----------
 
   private fire(dir: Phaser.Math.Vector2) {
-    const b = this.bolts.create(this.player.x + dir.x * 16, this.player.y + dir.y * 16, 'bolt') as Phaser.Physics.Arcade.Image;
-    b.setRotation(dir.angle()).setDepth(4);
-    (b.body as Body).setSize(8, 8).setVelocity(dir.x * BOLT_SPEED, dir.y * BOLT_SPEED);
-    b.setData('die', this.time.now + 700);
+    const n = SPREAD[run.up.spread];
+    const dmg = 1 + run.up.dmg * 0.5;
+    const fan = n >= 5 ? 0.13 : 0.11; // radians between bolts
+    for (let i = 0; i < n; i++) {
+      const ang = dir.angle() + (i - (n - 1) / 2) * fan;
+      const vx = Math.cos(ang);
+      const vy = Math.sin(ang);
+      const b = this.bolts.create(this.player.x + vx * 16, this.player.y + vy * 16, 'bolt') as Phaser.Physics.Arcade.Image;
+      b.setRotation(ang).setDepth(4);
+      if (run.up.dmg > 0) b.setScale(1 + run.up.dmg * 0.08).setTint(run.up.dmg >= 3 ? 0xd2a8ff : 0xffffff);
+      (b.body as Body).setSize(8, 8).setVelocity(vx * BOLT_SPEED, vy * BOLT_SPEED);
+      b.setData('die', this.time.now + 700);
+      b.setData('dmg', dmg);
+    }
     sfx.shoot();
   }
 
@@ -306,19 +353,39 @@ export class GameScene extends Phaser.Scene {
     return best as Phaser.GameObjects.Sprite | null;
   }
 
-  private tryOpen(door: Phaser.Physics.Arcade.Sprite) {
-    if (run.keys <= 0) {
-      if (this.time.now > this.nextDenied) {
-        this.nextDenied = this.time.now + 1500;
-        sfx.denied();
-        this.game.events.emit('toast', 'Blast door locked: find a keycard');
-      }
-      return;
+  /** Called every frame the player pushes against a blast door: fills the override ring. */
+  private hackDoor(door: Phaser.Physics.Arcade.Sprite) {
+    const now = this.time.now;
+    const idx = [...this.doorAt].find(([, d]) => d === door)?.[0];
+    if (idx === undefined) return;
+    if (this.hackIdx < 0 || now - this.hackLast > 150) {
+      this.hackIdx = idx;
+      this.hackMs = 0;
+      if (run.level === 0) this.game.events.emit('toast', 'Overriding blast door: hold position');
     }
-    run.keys--;
+    this.hackMs += now - this.hackLast > 150 ? 0 : now - this.hackLast;
+    this.hackLast = now;
+    if (now > this.hackTick) {
+      this.hackTick = now + 220;
+      sfx.tick();
+    }
+    const t = Math.min(1, this.hackMs / HACK_MS);
+    const d = this.doorAt.get(this.hackIdx) ?? door;
+    this.hackRing.clear();
+    this.hackRing.lineStyle(6, 0x000000, 0.6).strokeCircle(d.x, d.y, 18);
+    this.hackRing.lineStyle(4, 0x24f0c8, 1).beginPath();
+    this.hackRing.arc(d.x, d.y, 18, -Math.PI / 2, -Math.PI / 2 + t * Math.PI * 2);
+    this.hackRing.strokePath();
+    if (t >= 1) {
+      this.hackRing.clear();
+      this.hackIdx = -1;
+      this.openDoors(idx);
+    }
+  }
+
+  private openDoors(startIdx: number) {
     sfx.door();
     // Open every door tile joined to this one.
-    const startIdx = [...this.doorAt].find(([, d]) => d === door)![0];
     const queue = [startIdx];
     const seen = new Set(queue);
     while (queue.length) {
@@ -335,15 +402,60 @@ export class GameScene extends Phaser.Scene {
         }
       }
     }
+    this.reveal(startIdx, true);
     this.computeFlow(true);
-    this.time.delayedCall(400, () => this.preventSoftLock());
+  }
+
+  /** Light up every tile reachable from `from` without passing a closed door. */
+  private reveal(from: number, animate: boolean) {
+    const wasHidden = Array.from({ length: this.revealed.length }, (_, i) => this.hidden(i));
+    const queue = [from];
+    this.revealed[from] = 1;
+    for (let qi = 0; qi < queue.length; qi++) {
+      const i = queue[qi];
+      const x = i % this.cols;
+      for (const n of [i - this.cols, i + this.cols, x > 0 ? i - 1 : -1, x < this.cols - 1 ? i + 1 : -1]) {
+        if (n >= 0 && n < this.revealed.length && !this.revealed[n] && this.open(n)) {
+          this.revealed[n] = 1;
+          queue.push(n);
+        }
+      }
+    }
+    this.drawFog();
+    if (!animate) return;
+    // Fade the newly opened room in.
+    const fade = this.add.graphics().setDepth(8).fillStyle(0x05070b, 1);
+    wasHidden.forEach((h, i) => h && !this.hidden(i) && fade.fillRect((i % this.cols) * TILE, Math.floor(i / this.cols) * TILE, TILE, TILE));
+    this.tweens.add({ targets: fade, alpha: 0, duration: 700, onComplete: () => fade.destroy() });
+  }
+
+  private hidden(i: number) {
+    if (this.doorAt.has(i)) return false;
+    if (!this.wall[i]) return !this.revealed[i];
+    // A wall shows once any floor next to it has been seen.
+    const x = i % this.cols;
+    for (let dy = -1; dy <= 1; dy++)
+      for (let dx = -1; dx <= 1; dx++) {
+        const nx = x + dx;
+        const n = i + dx + dy * this.cols;
+        if (nx >= 0 && nx < this.cols && n >= 0 && n < this.wall.length && !this.wall[n] && this.revealed[n]) return false;
+      }
+    return true;
+  }
+
+  private drawFog() {
+    this.fog.clear().fillStyle(0x05070b, 1);
+    for (let i = 0; i < this.revealed.length; i++) {
+      if (this.hidden(i)) this.fog.fillRect((i % this.cols) * TILE, Math.floor(i / this.cols) * TILE, TILE, TILE);
+    }
   }
 
   private addPickup(type: string, x: number, y: number) {
-    const key = { K: 'keycard', M: 'o2', E: 'emp', $: 'chip' }[type]!;
+    const key = { K: 'keycard', M: 'o2', E: 'emp', $: 'chip', p: 'chip' }[type]!;
     const item = this.pickups.create(x, y, key) as Phaser.Physics.Arcade.Sprite;
+    if (type === 'p') item.setScale(0.7);
     item.setData('type', type);
-    this.tweens.add({ targets: item, scale: 1.15, duration: 700, yoyo: true, repeat: -1, ease: 'Sine.inOut' });
+    this.tweens.add({ targets: item, scale: item.scale * 1.15, duration: 700, yoyo: true, repeat: -1, ease: 'Sine.inOut' });
     return item;
   }
 
@@ -387,8 +499,10 @@ export class GameScene extends Phaser.Scene {
     let label = '';
     if (type === 'K') {
       run.keys++;
-      label = 'Keycard';
+      label = 'Lift keycard';
       sfx.key();
+      this.lift?.clearTint();
+      this.game.events.emit('toast', 'Keycard found: head for the lift');
     } else if (type === 'M') {
       run.o2 = Math.min(MAX_O2, run.o2 + 140);
       label = '+140 O2';
@@ -398,8 +512,10 @@ export class GameScene extends Phaser.Scene {
       label = 'EMP charge';
       sfx.pickup();
     } else {
-      run.score += 100;
-      label = '+100';
+      const n = type === 'p' ? 1 : 2;
+      run.parts += n;
+      run.score += 50 * n;
+      label = `+${n} part${n > 1 ? 's' : ''}`;
       sfx.pickup();
     }
     this.floatText(item.x, item.y, label, '#ffe28a');
@@ -425,7 +541,7 @@ export class GameScene extends Phaser.Scene {
 
   private hurt(amount: number) {
     if (this.done) return;
-    run.o2 -= Math.round(amount * SKILLS[run.skill].mult);
+    run.o2 -= Math.round(amount * SKILLS[run.skill].mult * (1 - 0.12 * run.up.armor));
     sfx.hurt();
     this.player.setTint(0xff5050);
     this.time.delayedCall(120, () => this.player.clearTint());
@@ -457,7 +573,7 @@ export class GameScene extends Phaser.Scene {
     this.cameras.main.once('camerafadeoutcomplete', () => {
       run.level++;
       saveBest();
-      this.scene.restart();
+      this.game.events.emit('armoury'); // the UI restarts this scene when you leave the armoury
     });
   }
 
@@ -467,8 +583,9 @@ export class GameScene extends Phaser.Scene {
     const a = this.aliens.create(x, y, kind) as Alien;
     const spec = ALIEN[kind];
     a.kind = kind;
-    a.hp = spec.hp;
-    a.speed = spec.speed * (0.9 + Math.random() * 0.2) * (1 + (this.difficulty - 1) * 0.3);
+    a.elite = Math.random() < this.eliteChance;
+    a.hp = spec.hp * this.hpMult * (a.elite ? 2.5 : 1);
+    a.speed = spec.speed * (0.9 + Math.random() * 0.2) * (1 + (this.difficulty - 1) * 0.3) * (a.elite ? 1.15 : 1);
     a.nextHit = 0;
     a.nextShot = this.time.now + 1000 + Math.random() * 1500;
     a.nextLos = 0;
@@ -477,8 +594,9 @@ export class GameScene extends Phaser.Scene {
     const body = a.body as Body;
     if (kind === 'drone') body.setCircle(10, 4, 4);
     else body.setCircle(12, 4, 4);
+    if (a.elite) a.setTint(0xff6b5a);
     a.setScale(0.2);
-    this.tweens.add({ targets: a, scale: 1, duration: 250 });
+    this.tweens.add({ targets: a, scale: a.elite ? 1.2 : 1, duration: 250 });
     return a;
   }
 
@@ -536,22 +654,23 @@ export class GameScene extends Phaser.Scene {
     const now = this.time.now;
     if (now < a.nextHit) return;
     a.nextHit = now + 600;
-    this.hurt(ALIEN[a.kind].touch);
+    this.hurt(ALIEN[a.kind].touch * (a.elite ? 1.5 : 1));
   }
 
   private hitAlien(b: Phaser.Physics.Arcade.Image, a: Alien) {
     if (!b.active || !a.active) return;
+    const dmg = b.getData('dmg') ?? 1;
     b.destroy();
-    a.hp--;
+    a.hp -= dmg;
     sfx.hit();
     if (a.hp <= 0) return this.killAlien(a);
     a.setTintFill(0xffffff);
-    this.time.delayedCall(60, () => a.active && a.clearTint());
+    this.time.delayedCall(60, () => a.active && (a.elite ? a.setTint(0xff6b5a) : a.clearTint()));
   }
 
   private killAlien(a: Alien) {
     if (!a.active) return;
-    run.score += ALIEN[a.kind].score;
+    run.score += ALIEN[a.kind].score * (a.elite ? 2 : 1);
     this.goo.explode(a.kind === 'drone' ? 12 : 20, a.x, a.y);
     sfx.splat();
     a.destroy();
@@ -563,7 +682,7 @@ export class GameScene extends Phaser.Scene {
     const cap = Math.round(40 + 30 * (this.difficulty - 1));
     const count = this.aliens.countActive();
     for (const p of this.pods.getChildren() as Pod[]) {
-      if (time < p.nextSpawn) continue;
+      if (time < p.nextSpawn || !this.revealed[this.tileIndex(p.x, p.y)]) continue;
       const near = Phaser.Math.Distance.Between(p.x, p.y, this.player.x, this.player.y) < 600;
       const base = p.kind === 'drone' ? 2400 : 4000;
       p.nextSpawn = time + (base / this.difficulty) * (0.8 + Math.random() * 0.4);
@@ -585,8 +704,9 @@ export class GameScene extends Phaser.Scene {
   private hitPod(b: Phaser.Physics.Arcade.Image, p: Pod) {
     if (!b.active || !p.active) return;
     this.sparks.explode(4, b.x, b.y);
+    const dmg = b.getData('dmg') ?? 1;
     b.destroy();
-    this.damagePod(p, 1);
+    this.damagePod(p, dmg);
   }
 
   private damagePod(p: Pod, amount: number) {
@@ -598,6 +718,8 @@ export class GameScene extends Phaser.Scene {
       this.goo.explode(40, p.x, p.y);
       this.cameras.main.shake(150, 0.006);
       this.floatText(p.x, p.y, '+100', '#c6ff4a');
+      const drop = this.addPickup('p', p.x, p.y);
+      this.tweens.add({ targets: drop, y: p.y - 6, duration: 200, yoyo: true });
       p.destroy();
       return;
     }

@@ -78,9 +78,9 @@ export class MenuScene extends Phaser.Scene {
 
     const legend = [
       ['o2', 'Oxygen'],
-      ['keycard', 'Keycard'],
+      ['keycard', 'Lift key'],
       ['emp', 'EMP'],
-      ['chip', 'Data'],
+      ['chip', 'Parts'],
       ['pod', 'Hive pod'],
     ];
     const gap = Math.min(86, (w - 20) / legend.length);

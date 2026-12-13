@@ -19,6 +19,18 @@ export const SKILLS = [
   { name: 'Hard', mult: 1.3, o2: 650 },
 ];
 export const START_O2 = 720;
+
+// Armoury upgrades, bought with parts between decks.
+export type UpgradeId = 'dmg' | 'rate' | 'spread' | 'armor';
+export const UPGRADES: { id: UpgradeId; name: string; desc: string; max: number }[] = [
+  { id: 'dmg', name: 'Plasma damage', desc: '+50% damage per bolt', max: 5 },
+  { id: 'rate', name: 'Fire rate', desc: 'Shoot 15% faster', max: 5 },
+  { id: 'spread', name: 'Spread shot', desc: 'Fire extra bolts in a fan', max: 3 },
+  { id: 'armor', name: 'Suit plating', desc: 'Take 12% less damage', max: 4 },
+];
+export const upgradeCost = (level: number) => 3 + level * 2;
+/** Total upgrade levels bought: the aliens scale with this. */
+export const power = () => Object.values(run.up).reduce((a, b) => a + b, 0);
 export const MAX_O2 = 999;
 
 export const run = {
@@ -32,6 +44,8 @@ export const run = {
   best: 0,
   over: false,
   skill: 1,
+  parts: 0,
+  up: { dmg: 0, rate: 0, spread: 0, armor: 0 } as Record<UpgradeId, number>,
 };
 
 const BEST_KEY = 'hull-breach-best';
@@ -57,6 +71,7 @@ export function saveBest() {
 }
 
 export function resetRun() {
-  Object.assign(run, { level: 0, score: 0, o2: SKILLS[run.skill].o2, keys: 0, emps: 1, over: false });
+  Object.assign(run, { level: 0, score: 0, o2: SKILLS[run.skill].o2, keys: 0, emps: 1, over: false, parts: 0 });
+  run.up = { dmg: 0, rate: 0, spread: 0, armor: 0 };
   Object.assign(controls, { moveX: 0, moveY: 0, aimX: 0, aimY: 0, aiming: false, mouseDown: false, emp: false });
 }
